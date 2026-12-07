@@ -49,6 +49,8 @@ class Api(private val http: OkHttpClient) {
 
     // ---- auth ----
     suspend fun checkUsername(u: String) = req("GET", "/api/check?u=$u", auth = false)
+    /** public settings from the server (Google client id) */
+    suspend fun config() = req("GET", "/api/config", auth = false)
     /** step 1: server emails a 6-digit code */
     suspend fun signupStart(email: String, username: String) =
         req("POST", "/api/signup/start", JSONObject().put("email", email).put("username", username), auth = false)

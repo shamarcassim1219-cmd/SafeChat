@@ -1,5 +1,7 @@
 package com.shamar.safechat.ui
 
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Edit
@@ -640,7 +642,7 @@ private fun Bubble(
             .padding(horizontal = 10.dp, vertical = 1.dp)
             .offset { androidx.compose.ui.unit.IntOffset((if (dragging) dx else back).toInt(), 0) }
             .then(if (selecting || m.kind == "deleted") Modifier else Modifier.pointerInput(m.id) {
-                androidx.compose.foundation.gestures.detectHorizontalDragGestures(
+                detectHorizontalDragGestures(
                     onDragStart = { dragging = true; dx = 0f },
                     onDragEnd = { if (dx > trigger) onSwipeReply(); dx = 0f; dragging = false },
                     onDragCancel = { dx = 0f; dragging = false },

@@ -20,6 +20,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
+      - name: Release key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          if [ -n "$SIGNING_KEY" ]; then echo "$SIGNING_KEY" | base64 -d > app/release.jks; echo "signed with release key"; else echo "no SIGNING_KEY secret: debug key"; fi
       - name: Build
         run: gradle assembleRelease --no-daemon
       - uses: actions/upload-artifact@v4

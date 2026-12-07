@@ -1,5 +1,7 @@
 package com.shamar.safechat.ui
 
+import androidx.compose.material.icons.filled.Groups
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.fillMaxSize
@@ -122,7 +124,7 @@ fun Avatar(name: String, size: Dp = 52.dp, image: String? = null, group: Boolean
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.size(size),
             )
         } else {
-            Icon(if (group) androidx.compose.material.icons.Icons.Default.Groups else Icons.Default.Person, null, tint = if (C.dark) Color(0xFF8E8E93) else Color(0xFF8A8A8E), modifier = Modifier.size(size * 0.62f))
+            Icon(if (group) Icons.Default.Groups else Icons.Default.Person, null, tint = if (C.dark) Color(0xFF8E8E93) else Color(0xFF8A8A8E), modifier = Modifier.size(size * 0.62f))
         }
     }
 }

@@ -12,3 +12,5 @@ android/local.properties
 *.iml
 .DS_Store
 deploy/termux-start.sh
+
+android/app/release.jks

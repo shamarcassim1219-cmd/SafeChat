@@ -200,8 +200,12 @@ private fun errorOf(e: Exception) = when (e) {
 }
 
 suspend fun googleIdToken(activity: Activity): String {
-    require(Config.GOOGLE_WEB_CLIENT_ID.isNotBlank()) { "Google sign-in isn't set up yet" }
-    val opt = GetGoogleIdOption.Builder().setFilterByAuthorizedAccounts(false).setServerClientId(Config.GOOGLE_WEB_CLIENT_ID).build()
+    // the Web client id comes from the server (GOOGLE_CLIENT_ID), so no rebuild is needed to switch it on
+    val clientId = Config.GOOGLE_WEB_CLIENT_ID.ifBlank {
+        runCatching { com.shamar.safechat.App.get().api.config().optString("google") }.getOrDefault("")
+    }
+    require(clientId.isNotBlank()) { "Google sign-in isn't set up yet" }
+    val opt = GetGoogleIdOption.Builder().setFilterByAuthorizedAccounts(false).setServerClientId(clientId).build()
     val res = CredentialManager.create(activity).getCredential(activity, GetCredentialRequest.Builder().addCredentialOption(opt).build())
     val cred = res.credential
     if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
@@ -357,8 +361,8 @@ private fun LoginScreen(notice: String?, onSignedIn: () -> Unit, onSignup: () ->
             busy = true; error = null
             scope.launch {
                 try {
-                    val token = googleIdToken(activity)
                     if (!app.relay.ensureServer()) throw java.io.IOException()
+                    val token = googleIdToken(activity)
                     try {
                         app.repo.signedIn(app.api.google(token)); onSignedIn()
                     } catch (e: ApiError) {

@@ -1,5 +1,7 @@
 package com.shamar.safechat.ui
 
+import androidx.compose.material.icons.automirrored.filled.Backspace
+
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.widget.Toast
@@ -287,7 +289,7 @@ fun EmojiPanel(onPick: (String) -> Unit, onBackspace: () -> Unit) {
             }
             Spacer(Modifier.weight(1f))
             Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onBackspace), contentAlignment = Alignment.Center) {
-                Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.Backspace, "Delete", tint = C.Text, modifier = Modifier.size(22.dp))
+                Icon(Icons.AutoMirrored.Filled.Backspace, "Delete", tint = C.Text, modifier = Modifier.size(22.dp))
             }
         }
     }

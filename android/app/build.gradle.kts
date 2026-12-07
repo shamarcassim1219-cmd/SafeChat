@@ -14,15 +14,25 @@ android {
         applicationId = "com.shamar.safechat"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.11.1"
+        versionCode = 18
+        versionName = "0.12.1"
     }
 
+    // fixed release key (GitHub secret SIGNING_KEY -> app/release.jks). Same key every build, so:
+    // updates install over the old app, and Google sign-in matches the SHA-1 in Google Cloud.
+    val releaseKey = file("release.jks")
+    signingConfigs {
+        if (releaseKey.exists()) create("release") {
+            storeFile = releaseKey
+            storePassword = "safechat2026"
+            keyAlias = "safechat"
+            keyPassword = "safechat2026"
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = false
-            // TODO: replace with your own keystore before publishing
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (releaseKey.exists()) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }
     }
     compileOptions {

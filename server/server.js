@@ -334,6 +334,9 @@ const server = http.createServer(async (req, res) => {
       return res.end(`<!doctype html><meta name=viewport content="width=device-width"><title>SafeChat invite</title><body style="font-family:sans-serif;text-align:center;padding:40px"><h2>SafeChat</h2><p>Open this invite in the SafeChat app.</p><a href="safechat://invite/${m[1]}" style="display:inline-block;padding:14px 24px;background:#00A884;color:#fff;border-radius:24px;text-decoration:none">Open in SafeChat</a><p style="color:#666">Invite code: <b>${m[1]}</b></p></body>`);
     }
 
+    // public app settings (Google sign-in client id: not a secret)
+    if (p === '/api/config' && req.method === 'GET') return send(res, 200, { google: GOOGLE_CLIENT_ID });
+
     if (p === '/api/check' && req.method === 'GET') {
       const u = String(url.searchParams.get('u') || '').toLowerCase();
       if (limited('chk:' + ip, 60, 60e3)) throw new HttpError(429, 'Too many requests');
