@@ -1,5 +1,13 @@
 package com.shamar.safechat.ui
 
+import androidx.compose.material.icons.filled.Person
+
+import androidx.compose.foundation.border
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.animation.togetherWith
+
 import android.app.Activity
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -104,16 +112,21 @@ fun AuthFlow(onSignedIn: () -> Unit) {
     var googleToken by remember { mutableStateOf<String?>(null) }
     var googleName by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf<String?>(null) }
+    var loginEmail by remember { mutableStateOf("") }
+    var loginPass by remember { mutableStateOf("") }
+    var loginQuota by remember { mutableStateOf<org.json.JSONObject?>(null) }
     when (screen) {
+        "loginCode" -> LoginCodeScreen(loginEmail, loginPass, loginQuota, onBack = { screen = "login" }, onSignedIn = onSignedIn)
         "login" -> LoginScreen(
             notice = notice,
             onSignedIn = onSignedIn,
+            onNeedCode = { e, p, q -> loginEmail = e; loginPass = p; loginQuota = q; notice = null; screen = "loginCode" },
             onSignup = { notice = null; screen = "signup" },
             onForgot = { notice = null; screen = "forgot" },
             onGoogleNew = { token, name -> googleToken = token; googleName = name; screen = "google" },
         )
         "signup" -> SignupScreen(onBack = { screen = "login" }, onSignedIn = onSignedIn)
-        "forgot" -> ForgotScreen(onBack = { screen = "login" }, onDone = { notice = "Password changed. Log in with your new password."; screen = "login" })
+        "forgot" -> ForgotScreen(onBack = { screen = "login" }, onDone = { notice = null; screen = "login" })
         "google" -> GoogleUsernameScreen(googleToken ?: "", googleName, onBack = { screen = "login" }, onSignedIn = onSignedIn)
     }
 }
@@ -124,6 +137,7 @@ fun AuthFlow(onSignedIn: () -> Unit) {
 private fun HeroField(
     label: String, value: String, onChange: (String) -> Unit, placeholder: String,
     password: Boolean = false, keyboard: KeyboardType = KeyboardType.Text, trailing: @Composable (() -> Unit)? = null,
+    leading: androidx.compose.ui.graphics.vector.ImageVector? = null,
 ) {
     var show by remember { mutableStateOf(false) }
     val trailingIcon: (@Composable () -> Unit)? = if (password) ({
@@ -139,7 +153,8 @@ private fun HeroField(
             visualTransformation = if (password && !show) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = KeyboardOptions(keyboardType = if (password) KeyboardType.Password else keyboard),
             trailingIcon = trailingIcon,
-            shape = RoundedCornerShape(14.dp),
+            leadingIcon = leading?.let { ic -> { Icon(ic, null, tint = H.Muted, modifier = Modifier.size(20.dp)) } },
+            shape = RoundedCornerShape(16.dp),
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = H.Field, unfocusedContainerColor = H.Field,
                 focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
@@ -165,13 +180,13 @@ private fun PrimaryButton(text: String, busy: Boolean, enabled: Boolean = true, 
 @Composable
 private fun GoogleButton(enabled: Boolean, onClick: () -> Unit) {
     OutlinedButton(
-        onClick = onClick, enabled = enabled, shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, Color(0xFFD1D5DB)),
-        colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.White, contentColor = H.Ink),
-        modifier = Modifier.fillMaxWidth().height(52.dp),
+        onClick = onClick, enabled = enabled, shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, Color(0xFF747775)),
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.White, contentColor = Color(0xFF1F1F1F)),
+        modifier = Modifier.fillMaxWidth().height(50.dp),
     ) {
-        GoogleG(Modifier.size(20.dp)); Spacer(Modifier.width(12.dp))
-        Text("Continue with Google", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        GoogleG(Modifier.size(20.dp)); Spacer(Modifier.width(10.dp))
+        Text("Continue with Google", fontSize = 15.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -331,7 +346,10 @@ private fun HeroBubble(v: Float, origin: TransformOrigin, modifier: Modifier, co
 // ---------------------------------------------------------------- login
 
 @Composable
-private fun LoginScreen(notice: String?, onSignedIn: () -> Unit, onSignup: () -> Unit, onForgot: () -> Unit, onGoogleNew: (String, String) -> Unit) {
+private fun LoginScreen(
+    notice: String?, onSignedIn: () -> Unit, onNeedCode: (String, String, org.json.JSONObject?) -> Unit,
+    onSignup: () -> Unit, onForgot: () -> Unit, onGoogleNew: (String, String) -> Unit,
+) {
     val app = App.get()
     val scope = rememberCoroutineScope()
     val activity = LocalContext.current as Activity
@@ -341,21 +359,36 @@ private fun LoginScreen(notice: String?, onSignedIn: () -> Unit, onSignup: () ->
     var error by remember { mutableStateOf<String?>(null) }
 
     HeroPage(header = { AnimatedHero() }) {
-        Text("Welcome back", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = H.Ink)
-        notice?.let { Text(it, color = H.Ok, fontSize = 14.sp) }
-        HeroField("Email", email, { email = it.trim() }, "you@example.com", keyboard = KeyboardType.Email)
-        HeroField("Password", pass, { pass = it }, "Enter password", password = true)
+        Text("Welcome back", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = H.Ink)
+        notice?.let {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFFDCFCE7)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.CheckCircle, null, tint = H.Ok, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(it, color = H.Ok, fontSize = 14.sp)
+            }
+        }
+        HeroField("Email or username", email, { email = it.trim() }, "you@example.com", keyboard = KeyboardType.Email, leading = Icons.Default.Person)
+        HeroField("Password", pass, { pass = it }, "Enter password", password = true, leading = Icons.Default.Lock)
         Text("Forgot password?", color = H.Link, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
             modifier = Modifier.align(Alignment.End).clickable(onClick = onForgot).padding(4.dp))
         ErrorText(error)
-        PrimaryButton("Login", busy, enabled = email.isNotBlank() && pass.isNotBlank()) {
+        PrimaryButton("Log in", busy, enabled = email.isNotBlank() && pass.isNotBlank()) {
             busy = true; error = null
             scope.launch {
                 try {
                     if (!app.relay.ensureServer()) throw java.io.IOException()
-                    app.repo.signedIn(app.api.login(email, pass)); onSignedIn()
+                    val res = app.api.login(email, pass)
+                    if (res.has("token")) { app.repo.signedIn(res); onSignedIn() } else onNeedCode(email, pass, res)
+                } catch (e: ApiError) {
+                    // still waiting for the last code: go to the code page anyway
+                    if (e.code == 429 && e.body?.has("wait") == true) onNeedCode(email, pass, e.body) else error = errorOf(e)
                 } catch (e: Exception) { error = errorOf(e) } finally { busy = false }
             }
+        }
+        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).height(1.dp).background(Color(0xFFE5E7EB)))
+            Text("or", color = H.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 12.dp))
+            Box(Modifier.weight(1f).height(1.dp).background(Color(0xFFE5E7EB)))
         }
         GoogleButton(enabled = !busy) {
             busy = true; error = null
@@ -374,11 +407,12 @@ private fun LoginScreen(notice: String?, onSignedIn: () -> Unit, onSignup: () ->
                 finally { busy = false }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-            Text("Don’t have an account? ", color = H.Muted, fontSize = 14.sp)
-            Text("Sign up", color = H.Link, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.clickable(onClick = onSignup))
-        }
+        OutlinedButton(
+            onClick = onSignup, enabled = !busy, shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.5.dp, H.Bubble),
+            colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.White, contentColor = H.Bubble),
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+        ) { Text("Create account", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
     }
 }
 
@@ -409,59 +443,134 @@ private fun rememberAvailability(username: String): Boolean? {
     return available
 }
 
+/** after the password: the 6-digit code from the email */
+@Composable
+private fun LoginCodeScreen(email: String, pass: String, first: org.json.JSONObject?, onBack: () -> Unit, onSignedIn: () -> Unit) {
+    val app = App.get()
+    val scope = rememberCoroutineScope()
+    var code by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var bad by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val quota = rememberQuota()
+    var sentTo by remember { mutableStateOf(first?.optString("sentTo").orEmpty()) }
+    LaunchedEffect(Unit) { quota.from(first) }
+    androidx.activity.compose.BackHandler(onBack = onBack)
+    fun verify() {
+        busy = true; error = null; bad = false
+        scope.launch {
+            try { app.repo.signedIn(app.api.loginVerify(email, code)); onSignedIn() }
+            catch (e: Exception) { error = errorOf(e); bad = true } finally { busy = false }
+        }
+    }
+    HeroPage(header = { SmallHeader("Enter code", "Sent to " + sentTo.ifBlank { "your email" }, onBack) }) {
+        CodeBoxes(code, { code = it; bad = false; if (it.length == 6 && !busy) verify() }, bad)
+        ErrorText(error)
+        PrimaryButton("Log in", busy, enabled = code.length == 6) { verify() }
+        ResendLine(quota, busy) {
+            busy = true; error = null
+            scope.launch {
+                try { val res = app.api.login(email, pass); quota.from(res); res.optString("sentTo").takeIf { it.isNotBlank() }?.let { sentTo = it }; code = "" }
+                catch (e: ApiError) { quota.from(e.body); error = errorOf(e) }
+                catch (e: Exception) { error = errorOf(e) } finally { busy = false }
+            }
+        }
+    }
+}
+
+/** sign up: you -> email + password -> code -> welcome */
 @Composable
 private fun SignupScreen(onBack: () -> Unit, onSignedIn: () -> Unit) {
     val app = App.get()
     val scope = rememberCoroutineScope()
+    var step by remember { mutableIntStateOf(0) }
+    var name by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
-    var username by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
+    var pass2 by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
-    var codeSent by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var bad by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var info by remember { mutableStateOf<String?>(null) }
     val available = rememberAvailability(username)
+    val quota = rememberQuota()
+    androidx.activity.compose.BackHandler(enabled = step in 1..4) { step -= 1; error = null }
 
-    fun sendCode() {
-        busy = true; error = null; info = null
+    fun sendCode(then: () -> Unit) {
+        busy = true; error = null
         scope.launch {
             try {
                 if (!app.relay.ensureServer()) throw java.io.IOException()
-                app.api.signupStart(email, username)
-                codeSent = true; code = ""; info = "We sent a 6-digit code to $email"
-            } catch (e: Exception) { error = errorOf(e) } finally { busy = false }
+                quota.from(app.api.signupStart(email, username)); code = ""; then()
+            } catch (e: ApiError) { quota.from(e.body); error = errorOf(e) }
+            catch (e: Exception) { error = errorOf(e) } finally { busy = false }
+        }
+    }
+    fun create() {
+        busy = true; error = null; bad = false
+        scope.launch {
+            try { app.repo.signedIn(app.api.signup(email, code, pass, username, name.ifBlank { username })); step = 5 }
+            catch (e: Exception) { error = errorOf(e); bad = true } finally { busy = false }
         }
     }
 
-    if (!codeSent) {
-        HeroPage(header = { SmallHeader("Create account", "", onBack) }) {
-            HeroField("Your name", name, { name = it.take(40) }, "Name shown to your contacts")
-            UsernameField(username, { username = it }, available)
-            HeroField("Email", email, { email = it.trim() }, "you@example.com", keyboard = KeyboardType.Email)
-            HeroField("Password", pass, { pass = it }, "At least 8 characters", password = true)
-            ErrorText(error)
-            PrimaryButton("Continue", busy, enabled = username.length >= 3 && available != false && email.contains('@') && pass.length >= 8) { sendCode() }
-        }
-    } else {
-        HeroPage(header = { SmallHeader("Verify your email", email, onBack = { codeSent = false; error = null }) }) {
-            info?.let { Text(it, color = H.Ok, fontSize = 14.sp) }
-            HeroField("Verification code", code, { code = it.filter(Char::isDigit).take(6) }, "6-digit code", keyboard = KeyboardType.Number)
-            ErrorText(error)
-            PrimaryButton("Create account", busy, enabled = code.length == 6) {
-                busy = true; error = null
-                scope.launch {
-                    try {
-                        app.repo.signedIn(app.api.signup(email, code, pass, username, name.ifBlank { username })); onSignedIn()
-                    } catch (e: Exception) { error = errorOf(e) } finally { busy = false }
+    androidx.compose.animation.AnimatedContent(
+        targetState = step,
+        transitionSpec = {
+            val fwd = targetState > initialState
+            (androidx.compose.animation.slideInHorizontally { if (fwd) it else -it } + androidx.compose.animation.fadeIn())
+                .togetherWith(androidx.compose.animation.slideOutHorizontally { if (fwd) -it else it } + androidx.compose.animation.fadeOut())
+        },
+        label = "signup",
+    ) { s ->
+        when (s) {
+            0 -> HeroPage(header = { SmallHeader("Your name", "Shown to your contacts", onBack) }) {
+                StepBar(1, 5)
+                HeroField("Name", name, { name = it.take(40) }, "e.g. Kasun Perera", leading = Icons.Default.Person)
+                PrimaryButton("Next", false, enabled = name.isNotBlank()) { step = 1 }
+            }
+            1 -> HeroPage(header = { SmallHeader("Pick a username", "People can find you with it", onBack = { step = 0 }) }) {
+                StepBar(2, 5)
+                UsernameField(username, { username = it }, available)
+                PrimaryButton("Next", false, enabled = username.length >= 3 && available == true) { step = 2 }
+            }
+            2 -> HeroPage(header = { SmallHeader("Your email", "We'll send a code to check it", onBack = { step = 1; error = null }) }) {
+                StepBar(3, 5)
+                HeroField("Email", email, { email = it.trim() }, "you@example.com", keyboard = KeyboardType.Email, leading = Icons.Default.Email)
+                PrimaryButton("Next", false, enabled = email.contains('@') && email.substringAfter('@').contains('.')) { step = 3 }
+            }
+            3 -> HeroPage(header = { SmallHeader("Create a password", "At least 8 characters", onBack = { step = 2; error = null }) }) {
+                StepBar(4, 5)
+                HeroField("Password", pass, { pass = it }, "At least 8 characters", password = true, leading = Icons.Default.Lock)
+                HeroField("Confirm password", pass2, { pass2 = it }, "Type it again", password = true, leading = Icons.Default.Lock)
+                if (pass2.isNotEmpty() && pass2 != pass) Text("Passwords don't match", color = H.Error, fontSize = 13.sp)
+                PasswordStrength(pass)
+                ErrorText(error)
+                PrimaryButton("Send code", busy, enabled = pass.length >= 8 && pass == pass2) { sendCode { step = 4 } }
+            }
+            4 -> HeroPage(header = { SmallHeader("Verify your email", "Sent to $email", onBack = { step = 3; error = null }) }) {
+                StepBar(5, 5)
+                CodeBoxes(code, { code = it; bad = false; if (it.length == 6 && !busy) create() }, bad)
+                ErrorText(error)
+                PrimaryButton("Create account", busy, enabled = code.length == 6) { create() }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    ResendLine(quota, busy) { sendCode { } }
+                    Text("Change email", color = H.Link, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable { step = 2; error = null }.padding(vertical = 6.dp))
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Send a new code", color = H.Link, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickable(enabled = !busy) { sendCode() }.padding(4.dp))
-                Text("Change email", color = H.Link, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickable { codeSent = false; error = null }.padding(4.dp))
+            else -> Column(
+                Modifier.fillMaxSize().background(Color.White).statusBarsPadding().navigationBarsPadding().padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+            ) {
+                SuccessTick()
+                Spacer(Modifier.height(24.dp))
+                Text("Welcome, ${name.ifBlank { username }}", color = H.Ink, fontSize = 26.sp, fontWeight = FontWeight.Bold,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Text("@$username", color = H.Muted, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp))
+                Spacer(Modifier.height(40.dp))
+                PrimaryButton("Start chatting", false) { onSignedIn() }
             }
         }
     }
@@ -489,44 +598,198 @@ private fun GoogleUsernameScreen(idToken: String, googleName: String, onBack: ()
     }
 }
 
-// ---------------------------------------------------------------- forgot password
+// ---------------------------------------------------------------- email codes
+
+/** resend allowance from the server: codes left today + seconds until the next one */
+private class CodeQuota {
+    var left by mutableStateOf(5)
+    var wait by mutableStateOf(0)
+    fun from(j: org.json.JSONObject?) { if (j == null) return; if (j.has("left")) left = j.optInt("left"); if (j.has("wait")) wait = j.optInt("wait") }
+}
+
+@Composable
+private fun rememberQuota(): CodeQuota {
+    val q = remember { CodeQuota() }
+    LaunchedEffect(q.wait) { if (q.wait > 0) { delay(1000); q.wait -= 1 } }
+    return q
+}
+
+/** "Send again in 0:42" / "Send again (3 left today)" / "No more codes today" */
+@Composable
+private fun ResendLine(q: CodeQuota, busy: Boolean, onResend: () -> Unit) {
+    val text = when {
+        q.left <= 0 -> "No more codes today"
+        q.wait > 0 -> "Send again in %d:%02d".format(q.wait / 60, q.wait % 60)
+        else -> "Send again · ${q.left} left today"
+    }
+    val can = q.left > 0 && q.wait <= 0 && !busy
+    Text(text, color = if (can) H.Link else H.Muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.clickable(enabled = can, onClick = onResend).padding(vertical = 6.dp))
+}
+
+/** six boxes, one digit each */
+@Composable
+private fun CodeBoxes(code: String, onChange: (String) -> Unit, error: Boolean) {
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { delay(250); runCatching { focus.requestFocus() } }
+    val shake = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(error) {
+        if (error) for (x in listOf(14f, -12f, 9f, -6f, 3f, 0f)) shake.animateTo(x, tween(45))
+    }
+    androidx.compose.foundation.text.BasicTextField(
+        value = code, onValueChange = { onChange(it.filter(Char::isDigit).take(6)) },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+        modifier = Modifier.focusRequester(focus).graphicsLayer { translationX = shake.value * density },
+        decorationBox = {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (i in 0 until 6) {
+                    val ch = code.getOrNull(i)
+                    val active = i == code.length
+                    Box(
+                        Modifier.weight(1f).height(58.dp).clip(RoundedCornerShape(14.dp)).background(H.Field)
+                            .border(if (active) 2.dp else 1.dp, when { error -> H.Error; active -> H.Bubble; else -> Color(0xFFE0E7FF) }, RoundedCornerShape(14.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) { Text(ch?.toString() ?: "", color = H.Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold) }
+                }
+            }
+        },
+    )
+}
+
+/** big tick that draws itself */
+@Composable
+private fun SuccessTick() {
+    val circle = remember { androidx.compose.animation.core.Animatable(0f) }
+    val tick = remember { androidx.compose.animation.core.Animatable(0f) }
+    val pulse by rememberInfiniteTransition(label = "ok").animateFloat(0f, 1f, infiniteRepeatable(tween(1800, easing = LinearEasing)), label = "p")
+    LaunchedEffect(Unit) {
+        circle.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 300f))
+        tick.animateTo(1f, tween(450))
+    }
+    Box(Modifier.size(170.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(120.dp).scale(1f + 0.35f * pulse).alpha(0.35f * (1f - pulse) * circle.value).clip(CircleShape).background(H.Ok))
+        Canvas(Modifier.size(120.dp).scale(circle.value)) {
+            drawCircle(H.Ok)
+            val w = size.width
+            val a = androidx.compose.ui.geometry.Offset(w * 0.28f, w * 0.52f)
+            val b = androidx.compose.ui.geometry.Offset(w * 0.44f, w * 0.67f)
+            val c = androidx.compose.ui.geometry.Offset(w * 0.73f, w * 0.37f)
+            val p = tick.value
+            val stroke = w * 0.075f
+            val p1 = (p / 0.4f).coerceIn(0f, 1f)
+            drawLine(Color.White, a, a + (b - a) * p1, stroke, androidx.compose.ui.graphics.StrokeCap.Round)
+            if (p > 0.4f) {
+                val p2 = ((p - 0.4f) / 0.6f).coerceIn(0f, 1f)
+                drawLine(Color.White, b, b + (c - b) * p2, stroke, androidx.compose.ui.graphics.StrokeCap.Round)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- forgot password (email -> code -> new password -> done)
 
 @Composable
 private fun ForgotScreen(onBack: () -> Unit, onDone: () -> Unit) {
     val app = App.get()
     val scope = rememberCoroutineScope()
+    var step by remember { mutableIntStateOf(0) } // 0 email, 1 code, 2 password, 3 done
     var email by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
-    var sent by remember { mutableStateOf(false) }
+    var pass2 by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var bad by remember { mutableStateOf(false) }
+    val quota = rememberQuota()
+    androidx.activity.compose.BackHandler(enabled = step in 1..2) { step -= 1; error = null }
 
-    HeroPage(header = { SmallHeader("Reset password", if (sent) "Check your email for a 6-digit code." else "We'll email you a code.", onBack) }) {
-        HeroField("Email", email, { email = it.trim() }, "you@example.com", keyboard = KeyboardType.Email)
-        if (sent) {
-            HeroField("Code", code, { code = it.filter(Char::isDigit).take(6) }, "6-digit code", keyboard = KeyboardType.Number)
-            HeroField("New password", pass, { pass = it }, "At least 8 characters", password = true)
+    fun send(then: () -> Unit) {
+        busy = true; error = null
+        scope.launch {
+            try { app.relay.ensureServer(); quota.from(app.api.forgot(email)); code = ""; then() }
+            catch (e: ApiError) { quota.from(e.body); error = errorOf(e) }
+            catch (e: Exception) { error = errorOf(e) } finally { busy = false }
         }
-        ErrorText(error)
-        if (!sent) {
-            PrimaryButton("Send code", busy, enabled = email.contains('@')) {
-                busy = true; error = null
-                scope.launch {
-                    try { app.relay.ensureServer(); app.api.forgot(email); sent = true }
-                    catch (e: Exception) { error = errorOf(e) } finally { busy = false }
+    }
+    fun verify() {
+        busy = true; error = null; bad = false
+        scope.launch {
+            try { app.api.resetVerify(email, code); step = 2 }
+            catch (e: Exception) { error = errorOf(e); bad = true }
+            finally { busy = false }
+        }
+    }
+
+    androidx.compose.animation.AnimatedContent(
+        targetState = step,
+        transitionSpec = {
+            val fwd = targetState > initialState
+            (androidx.compose.animation.slideInHorizontally { if (fwd) it else -it } + androidx.compose.animation.fadeIn())
+                .togetherWith(androidx.compose.animation.slideOutHorizontally { if (fwd) -it else it } + androidx.compose.animation.fadeOut())
+        },
+        label = "forgot",
+    ) { s ->
+        when (s) {
+            0 -> HeroPage(header = { SmallHeader("Forgot password?", "We'll email you a 6-digit code.", onBack) }) {
+                HeroField("Email", email, { email = it.trim() }, "you@example.com", keyboard = KeyboardType.Email)
+                ErrorText(error)
+                PrimaryButton("Send code", busy, enabled = email.contains('@') && quota.left > 0) { send { step = 1 } }
+            }
+            1 -> HeroPage(header = { SmallHeader("Enter code", "Sent to $email", onBack = { step = 0; error = null }) }) {
+                CodeBoxes(code, { code = it; bad = false; if (it.length == 6 && !busy) verify() }, bad)
+                ErrorText(error)
+                PrimaryButton("Continue", busy, enabled = code.length == 6) { verify() }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    ResendLine(quota, busy) { send { } }
+                    Text("Change email", color = H.Link, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable { step = 0; error = null }.padding(vertical = 6.dp))
                 }
             }
-        } else {
-            PrimaryButton("Change password", busy, enabled = code.length == 6 && pass.length >= 8) {
-                busy = true; error = null
-                scope.launch {
-                    try { app.api.reset(email, code, pass); onDone() }
-                    catch (e: Exception) { error = errorOf(e) } finally { busy = false }
+            2 -> HeroPage(header = { SmallHeader("New password", email, onBack = { step = 1; error = null }) }) {
+                HeroField("New password", pass, { pass = it }, "At least 8 characters", password = true)
+                HeroField("Confirm password", pass2, { pass2 = it }, "Type it again", password = true)
+                if (pass2.isNotEmpty() && pass2 != pass) Text("Passwords don't match", color = H.Error, fontSize = 13.sp)
+                PasswordStrength(pass)
+                ErrorText(error)
+                PrimaryButton("Change password", busy, enabled = pass.length >= 8 && pass == pass2) {
+                    busy = true; error = null
+                    scope.launch {
+                        try { app.api.reset(email, code, pass); step = 3 }
+                        catch (e: Exception) { error = errorOf(e) } finally { busy = false }
+                    }
                 }
             }
-            Text("Didn’t get it? Send again", color = H.Link, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clickable { sent = false; code = "" }.padding(4.dp))
+            else -> Column(
+                Modifier.fillMaxSize().background(Color.White).statusBarsPadding().navigationBarsPadding().padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+            ) {
+                SuccessTick()
+                Spacer(Modifier.height(24.dp))
+                Text("Password changed", color = H.Ink, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(40.dp))
+                PrimaryButton("Log in", false) { onDone() }
+            }
         }
+    }
+}
+
+/** thin progress bar for multi-page flows */
+@Composable
+private fun StepBar(at: Int, of: Int) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (i in 1..of) Box(Modifier.weight(1f).height(4.dp).clip(RoundedCornerShape(2.dp)).background(if (i <= at) H.Bubble else Color(0xFFE5E7EB)))
+    }
+}
+
+/** four little bars: length, upper+lower, number, symbol */
+@Composable
+private fun PasswordStrength(p: String) {
+    if (p.isEmpty()) return
+    val score = listOf(p.length >= 8, p.any(Char::isUpperCase) && p.any(Char::isLowerCase), p.any(Char::isDigit), p.any { !it.isLetterOrDigit() }).count { it }
+    val col = when (score) { 0, 1 -> H.Error; 2 -> Color(0xFFF59E0B); 3 -> Color(0xFF22C55E); else -> H.Ok }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        for (i in 1..4) Box(Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(3.dp)).background(if (i <= score) col else Color(0xFFE5E7EB)))
+        Text(when (score) { 0, 1 -> "Weak"; 2 -> "Okay"; 3 -> "Good"; else -> "Strong" }, color = col, fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 6.dp))
     }
 }

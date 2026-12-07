@@ -1,5 +1,11 @@
 package com.shamar.safechat
 
+import androidx.compose.ui.Modifier
+
+import androidx.compose.foundation.layout.fillMaxSize
+
+import androidx.compose.foundation.layout.Box
+
 import android.Manifest
 import android.content.Intent
 import android.os.Build
@@ -54,10 +60,14 @@ class MainActivity : FragmentActivity() {
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
         }
+        com.shamar.safechat.ui.Overlays.hosted = true // full-screen layers draw inside this window
         setContent {
             SafeTheme {
-                if (locked.value) LockScreen(onUnlock = { unlock() })
-                else Root(openPeer.value, invite.value) { openPeer.value = null; invite.value = null }
+                Box(Modifier.fillMaxSize()) {
+                    if (locked.value) LockScreen(onUnlock = { unlock() })
+                    else Root(openPeer.value, invite.value) { openPeer.value = null; invite.value = null }
+                    com.shamar.safechat.ui.OverlayHost()
+                }
             }
         }
         if (locked.value) unlock()

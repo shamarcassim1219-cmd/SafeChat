@@ -622,6 +622,7 @@ class Repo(private val app: App) {
                 resendPending()
                 registerPush()
                 scope.launch { syncGroups() }
+                if (System.currentTimeMillis() - app.prefs.contactsSyncedAt > 6 * 3600_000L) scope.launch { syncPhoneContacts() }
                 subscribe(app.db.contacts().map { it.username })
                 scope.launch { refreshMe() }
             }
@@ -790,6 +791,55 @@ class Repo(private val app: App) {
         } catch (e: Exception) {
             // network/db problem -> no ack, it comes again on reconnect
         }
+    }
+
+    // ================= phone contacts =================
+
+    data class PhoneContact(val name: String, val email: String)
+
+    /** people in the phone's contacts who are not on SafeChat (for "Invite") */
+    val phoneOnly = MutableStateFlow<List<PhoneContact>>(emptyList())
+
+    fun contactsAllowed() = androidx.core.content.ContextCompat.checkSelfPermission(app, android.Manifest.permission.READ_CONTACTS) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    private fun emailHash(e: String) = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(("e:" + e.trim().lowercase()).toByteArray()).joinToString("") { "%02x".format(it) }
+
+    /** find phone contacts that use SafeChat (matched by email, hashed; private accounts never show up) */
+    suspend fun syncPhoneContacts(): Int = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        if (!contactsAllowed() || !app.prefs.registered) return@withContext 0
+        val list = mutableListOf<PhoneContact>()
+        runCatching {
+            app.contentResolver.query(
+                android.provider.ContactsContract.CommonDataKinds.Email.CONTENT_URI,
+                arrayOf(android.provider.ContactsContract.CommonDataKinds.Email.DISPLAY_NAME_PRIMARY, android.provider.ContactsContract.CommonDataKinds.Email.ADDRESS),
+                null, null, null,
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val email = c.getString(1)?.trim()?.lowercase() ?: continue
+                    if ('@' !in email) continue
+                    list += PhoneContact(c.getString(0)?.ifBlank { null } ?: email, email)
+                }
+            }
+        }
+        val unique = list.distinctBy { it.email }
+        val byHash = unique.associateBy { emailHash(it.email) }
+        val found = mutableSetOf<String>()
+        try {
+            for (chunk in byHash.keys.chunked(3000)) {
+                val arr = app.api.matchContacts(chunk).optJSONArray("users") ?: continue
+                for (i in 0 until arr.length()) {
+                    val j = arr.getJSONObject(i)
+                    found += j.optString("hash")
+                    if (j.optString("username") != me) saveContact(j)
+                }
+            }
+        } catch (e: Exception) { return@withContext 0 }
+        phoneOnly.value = byHash.filterKeys { it !in found }.values.sortedBy { it.name.lowercase() }
+        app.prefs.contactsSyncedAt = System.currentTimeMillis()
+        bump()
+        found.size
     }
 
     // ================= groups =================

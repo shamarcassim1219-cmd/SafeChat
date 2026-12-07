@@ -58,12 +58,18 @@ class Api(private val http: OkHttpClient) {
     suspend fun signup(email: String, code: String, password: String, username: String, name: String) =
         req("POST", "/api/signup", keys().put("email", email).put("code", code).put("password", password).put("username", username)
             .put("name", name), auth = false)
+    /** step 1: password ok -> {needCode, left, wait}; the code goes to the email */
     suspend fun login(email: String, password: String) =
         req("POST", "/api/login", keys().put("email", email).put("password", password), auth = false)
+    /** step 2: email code -> {token, profile} */
+    suspend fun loginVerify(email: String, code: String) =
+        req("POST", "/api/login/verify", keys().put("email", email).put("code", code), auth = false)
     /** throws ApiError(404) with body.needUsername when this Google account is new */
     suspend fun google(idToken: String, username: String? = null) =
         req("POST", "/api/google", keys().put("idToken", idToken).apply { if (username != null) put("username", username) }, auth = false)
     suspend fun forgot(email: String) = req("POST", "/api/forgot", JSONObject().put("email", email), auth = false)
+    suspend fun resetVerify(email: String, code: String) =
+        req("POST", "/api/reset/verify", JSONObject().put("email", email).put("code", code), auth = false)
     suspend fun reset(email: String, code: String, password: String) =
         req("POST", "/api/reset", JSONObject().put("email", email).put("code", code).put("password", password), auth = false)
 
@@ -96,6 +102,9 @@ class Api(private val http: OkHttpClient) {
         JSONObject(String(call(Request.Builder().url("$base/api/push").header("Authorization", "Bearer ${auth ?: token}")
             .post(JSONObject().put("token", fcmToken).toString().toRequestBody(json)).build())))
     }
+
+    /** phone contacts: hashed emails -> public SafeChat accounts */
+    suspend fun matchContacts(hashes: List<String>) = req("POST", "/api/contacts/match", JSONObject().put("hashes", org.json.JSONArray(hashes)))
 
     // ---- groups ----
     suspend fun groups() = req("GET", "/api/groups")

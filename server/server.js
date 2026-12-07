@@ -49,14 +49,15 @@ function saveUsers(now) {
 }
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const tokenIndex = new Map(), emailIndex = new Map(), googleIndex = new Map(), inviteIndex = new Map();
+const emailHashIndex = new Map(); // sha256('e:' + email) -> username (phone contacts matching)
 function indexUser(u, r) {
   if (r.tokenHash) tokenIndex.set(r.tokenHash, u);
-  if (r.email) emailIndex.set(r.email, u);
+  if (r.email) { emailIndex.set(r.email, u); emailHashIndex.set(sha256('e:' + r.email), u); }
   if (r.googleSub) googleIndex.set(r.googleSub, u);
   if (r.inviteCode) inviteIndex.set(r.inviteCode, u);
 }
 function unindexUser(r) {
-  tokenIndex.delete(r.tokenHash); emailIndex.delete(r.email); googleIndex.delete(r.googleSub); inviteIndex.delete(r.inviteCode);
+  tokenIndex.delete(r.tokenHash); emailIndex.delete(r.email); if (r.email) emailHashIndex.delete(sha256('e:' + r.email)); googleIndex.delete(r.googleSub); inviteIndex.delete(r.inviteCode);
 }
 for (const [u, r] of Object.entries(users)) indexUser(u, r);
 
@@ -255,6 +256,37 @@ const pendingSig = new Map(); // user -> [{env, exp}]
 
 const resetCodes = new Map(); // email -> {hash, exp, tries}
 const signupCodes = new Map(); // email -> {hash, exp, tries}
+const loginCodes = new Map(); // email -> {hash, exp, tries}
+// email codes: at most 5 per email per day, and one per minute
+const CODES_PER_DAY = 5, CODE_GAP = 60e3;
+const codeSends = new Map(); // email -> [timestamps]
+/** login with email or username -> [username, email] */
+function loginTarget(id) {
+  const s = String(id || '').trim().toLowerCase().replace(/^@/, '');
+  if (s.includes('@')) return [emailIndex.get(s), s];
+  const r = users[s];
+  return r && r.email ? [s, r.email] : [undefined, ''];
+}
+/** sh***05@gmail.com */
+function maskEmail(e) {
+  const [n, d] = String(e).split('@');
+  if (!d) return '';
+  return (n.length <= 2 ? n[0] + '*' : n.slice(0, 2) + '***' + n.slice(-2)) + '@' + d;
+}
+function codeQuota(email) {
+  const now = Date.now();
+  const list = (codeSends.get(email) || []).filter((t) => now - t < 24 * 3600e3);
+  codeSends.set(email, list);
+  const wait = list.length ? Math.max(0, Math.ceil((list[list.length - 1] + CODE_GAP - now) / 1000)) : 0;
+  return { left: CODES_PER_DAY - list.length, wait };
+}
+function takeCode(email) {
+  const q = codeQuota(email);
+  if (q.left <= 0) throw new HttpError(429, 'You can get 5 codes a day. Try again tomorrow.', { left: 0, wait: 0 });
+  if (q.wait > 0) throw new HttpError(429, `Wait ${q.wait}s before asking for a new code.`, { left: q.left, wait: q.wait });
+  codeSends.get(email).push(Date.now());
+  return { left: q.left - 1, wait: CODE_GAP / 1000 };
+}
 async function sendMail(to, subject, text) {
   if (BREVO_API_KEY) {
     const m = MAIL_FROM.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
@@ -352,10 +384,11 @@ const server = http.createServer(async (req, res) => {
       if (emailIndex.has(email)) throw new HttpError(409, 'An account with this email already exists');
       const u = String(b.username || '').toLowerCase();
       if (u && (!USERNAME_RE.test(u) || users[u])) throw new HttpError(409, 'Username is taken');
+      const quota = takeCode('signup:' + email);
       const code = String(crypto.randomInt(0, 1e6)).padStart(6, '0');
       signupCodes.set(email, { hash: sha256(code), exp: Date.now() + 15 * 60e3, tries: 0 });
       await sendMail(email, 'Your SafeChat verification code', `Your SafeChat verification code is ${code}\nIt expires in 15 minutes. If you didn't try to create an account, ignore this email.`);
-      return send(res, 200, { ok: true });
+      return send(res, 200, { ok: true, ...quota });
     }
 
     // step 2: create the account with the emailed code
@@ -378,9 +411,25 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/login' && req.method === 'POST') {
       if (limited('login:' + ip, 20, 600e3)) throw new HttpError(429, 'Too many attempts, wait a few minutes');
       const b = await readJson(req);
-      const u = emailIndex.get(String(b.email || '').trim().toLowerCase());
-      if (!u || !checkPassword(String(b.password || ''), users[u])) throw new HttpError(401, 'Wrong email or password');
+      const [u, email] = loginTarget(b.email);
+      if (!u || !checkPassword(String(b.password || ''), users[u])) throw new HttpError(401, 'Wrong email, username or password');
+      // step 2: a code to the account's email (new phone / after logout)
+      const quota = takeCode('login:' + email);
+      const code = String(crypto.randomInt(0, 1e6)).padStart(6, '0');
+      loginCodes.set(email, { hash: sha256(code), exp: Date.now() + 15 * 60e3, tries: 0 });
+      await sendMail(email, 'Your SafeChat login code', `Your SafeChat login code is ${code}\nIt expires in 15 minutes. If this wasn't you, change your password.`);
+      return send(res, 200, { needCode: true, sentTo: maskEmail(email), ...quota });
+    }
+
+    if (p === '/api/login/verify' && req.method === 'POST') {
+      if (limited('lverify:' + ip, 30, 600e3)) throw new HttpError(429, 'Too many attempts, wait a few minutes');
+      const b = await readJson(req);
+      const [u, email] = loginTarget(b.email);
+      const lc = loginCodes.get(email);
+      if (!lc || !u || lc.exp < Date.now() || lc.tries >= 5) throw new HttpError(400, 'Code expired, request a new one');
+      if (sha256(String(b.code || '')) !== lc.hash) { lc.tries++; throw new HttpError(400, 'Wrong code'); }
       if (!B64_RE.test(b.encKey || '') || !B64_RE.test(b.signKey || '')) throw new HttpError(400, 'Bad keys');
+      loginCodes.delete(email);
       Object.assign(users[u], { encKey: b.encKey, signKey: b.signKey });
       return send(res, 200, { token: newSession(u), profile: myProfile(u) });
     }
@@ -402,15 +451,28 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (p === '/api/forgot' && req.method === 'POST') {
-      if (limited('forgot:' + ip, 5, 3600e3)) throw new HttpError(429, 'Too many requests, try later');
+      if (limited('forgot:' + ip, 20, 3600e3)) throw new HttpError(429, 'Too many requests, try later');
       const email = String((await readJson(req)).email || '').trim().toLowerCase();
+      if (!EMAIL_RE.test(email)) throw new HttpError(400, 'Enter a valid email');
+      const quota = takeCode('reset:' + email);
       const u = emailIndex.get(email);
       if (u) {
         const code = String(crypto.randomInt(0, 1e6)).padStart(6, '0');
         resetCodes.set(email, { hash: sha256(code), exp: Date.now() + 15 * 60e3, tries: 0 });
         await sendMail(email, 'Your SafeChat reset code', `Your SafeChat password reset code is ${code}\nIt expires in 15 minutes. If you didn't ask for this, ignore this email.`);
       }
-      return send(res, 200, { ok: true }); // same answer either way (no account probing)
+      return send(res, 200, { ok: true, ...quota }); // same answer either way (no account probing)
+    }
+
+    // step 2 of reset: check the code before asking for the new password
+    if (p === '/api/reset/verify' && req.method === 'POST') {
+      if (limited('rverify:' + ip, 30, 600e3)) throw new HttpError(429, 'Too many attempts, wait a few minutes');
+      const b = await readJson(req);
+      const email = String(b.email || '').trim().toLowerCase();
+      const rc = resetCodes.get(email);
+      if (!rc || rc.exp < Date.now() || rc.tries >= 5) throw new HttpError(400, 'Code expired, request a new one');
+      if (sha256(String(b.code || '')) !== rc.hash) { rc.tries++; throw new HttpError(400, 'Wrong code'); }
+      return send(res, 200, { ok: true });
     }
 
     if (p === '/api/reset' && req.method === 'POST') {
@@ -567,6 +629,23 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, groupView(g));
       }
       throw new HttpError(404, 'not found');
+    }
+
+    // phone contacts: which of these (hashed) emails are on SafeChat? Only public accounts are returned.
+    if (p === '/api/contacts/match' && req.method === 'POST') {
+      if (limited('match:' + me, 30, 3600e3)) throw new HttpError(429, 'Too many requests');
+      const b = await readJson(req, 256 * 1024);
+      const hashes = Array.isArray(b.hashes) ? b.hashes.slice(0, 3000) : [];
+      const found = [];
+      for (const h of hashes) {
+        if (typeof h !== 'string') continue;
+        const u = emailHashIndex.get(h);
+        if (!u || u === me) continue;
+        const r = users[u];
+        if (!r || r.private || (r.blocked || []).includes(me)) continue;
+        found.push({ hash: h, ...publicProfile(u, me) });
+      }
+      return send(res, 200, { users: found });
     }
 
     if (p === '/api/block' && req.method === 'POST') {

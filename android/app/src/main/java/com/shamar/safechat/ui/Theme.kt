@@ -318,31 +318,66 @@ fun presenceText(online: Boolean, lastSeen: Long?, typing: Boolean): String = wh
     }
 }
 
-/** a true full-screen layer (Compose dialogs otherwise sit below the status bar and get cut at the bottom on some phones) */
+/**
+ * Full-screen layer drawn inside the app's own window (not a separate dialog window),
+ * so it always covers the whole screen, status bar to navigation bar, on every phone.
+ * Shown by [OverlayHost] at the root of the activity.
+ */
 @Composable
 fun FullScreenDialog(onDismiss: () -> Unit, followTheme: Boolean = false, secure: Boolean = false, content: @Composable () -> Unit) {
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
-        val view = androidx.compose.ui.platform.LocalView.current
-        androidx.compose.runtime.SideEffect {
-            (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.let { w ->
-                w.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
-                w.setDimAmount(0f)
-                w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
-                androidx.core.view.WindowCompat.setDecorFitsSystemWindows(w, false)
-                @Suppress("DEPRECATION") run {
-                    w.statusBarColor = android.graphics.Color.TRANSPARENT
-                    w.navigationBarColor = android.graphics.Color.TRANSPARENT
-                }
-                if (android.os.Build.VERSION.SDK_INT >= 28) w.attributes = w.attributes.also {
-                    it.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
-                androidx.core.view.WindowCompat.getInsetsController(w, view).isAppearanceLightStatusBars = followTheme && !C.dark
-                if (secure) w.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-            }
+    val dismiss = androidx.compose.runtime.rememberUpdatedState(onDismiss)
+    val body = androidx.compose.runtime.rememberUpdatedState(content)
+    val entry = androidx.compose.runtime.remember {
+        Overlays.Entry({ dismiss.value() }, followTheme, secure) { body.value() }
+    }
+    if (!Overlays.hosted) {
+        // no host (e.g. another activity): fall back to a plain dialog
+        androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss,
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+            Box(Modifier.fillMaxSize()) { content() }
         }
-        Box(Modifier.fillMaxSize()) { content() }
+        return
+    }
+    androidx.compose.runtime.DisposableEffect(entry) {
+        Overlays.stack.add(entry)
+        onDispose { Overlays.stack.remove(entry) }
+    }
+}
+
+object Overlays {
+    class Entry(val onDismiss: () -> Unit, val followTheme: Boolean, val secure: Boolean, val content: @Composable () -> Unit)
+    val stack = androidx.compose.runtime.mutableStateListOf<Entry>()
+    var hosted = false
+}
+
+/** put once at the root of the activity, above everything else */
+@Composable
+fun OverlayHost() {
+    val top = Overlays.stack.lastOrNull()
+    val view = androidx.compose.ui.platform.LocalView.current
+    val activity = view.context as? android.app.Activity
+    val lightTheme = !C.dark
+    // status bar icons + screenshots follow the top layer
+    androidx.compose.runtime.SideEffect {
+        val w = activity?.window ?: return@SideEffect
+        val ctl = androidx.core.view.WindowCompat.getInsetsController(w, view)
+        val darkLayer = top != null && !top.followTheme
+        ctl.isAppearanceLightStatusBars = lightTheme && !darkLayer
+        ctl.isAppearanceLightNavigationBars = lightTheme && !darkLayer
+        if (top?.secure == true) w.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        else if (!com.shamar.safechat.App.get().secure.value) w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+    }
+    Overlays.stack.forEachIndexed { i, e ->
+        androidx.compose.runtime.key(e) {
+            Box(
+                Modifier.fillMaxSize()
+                    // swallow touches so nothing underneath reacts
+                    .then(Modifier.clickable(
+                        interactionSource = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null, onClick = {},
+                    )),
+            ) { e.content() }
+            if (i == Overlays.stack.lastIndex) androidx.activity.compose.BackHandler { e.onDismiss() }
+        }
     }
 }

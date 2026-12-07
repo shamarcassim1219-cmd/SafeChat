@@ -104,6 +104,10 @@ class Prefs(ctx: Context) {
         get() = sp.getStringSet("statusList", emptySet()) ?: emptySet()
         set(v) = sp.edit().putStringSet("statusList", v).apply()
 
+    var contactsSyncedAt: Long
+        get() = sp.getLong("contactsSyncedAt", 0)
+        set(v) = sp.edit().putLong("contactsSyncedAt", v).apply()
+
     var wallpaper: String
         get() = sp.getString("wallpaper", "") ?: ""
         set(v) = sp.edit().putString("wallpaper", v).apply()

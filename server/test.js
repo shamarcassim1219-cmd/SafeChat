@@ -53,10 +53,15 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exit(1); 
   [s, r] = await req('POST', '/api/signup', { email: c + '@t.com', code: await codeFor(c + '@t.com'), password: 'password3', username: c, encKey: KEY, signKey: KEY });
   const tc = r.token;
 
-  [s] = await req('POST', '/api/login', { email: ea, password: 'nope', encKey: KEY, signKey: KEY });
+  [s] = await req('POST', '/api/login', { email: a, password: 'nope', encKey: KEY, signKey: KEY });
   assert(s === 401, 'wrong password rejected');
   [s, r] = await req('POST', '/api/login', { email: ea, password: 'password1', encKey: 'B'.repeat(40), signKey: KEY });
-  assert(s === 200, 'login A (new keys)'); ta = r.token;
+  assert(s === 200 && r.needCode && !r.token, 'login asks for an email code');
+  assert(r.sentTo && r.sentTo.endsWith('@test.com') && !r.sentTo.includes(a), 'code email is masked');
+  [s] = await req('POST', '/api/login/verify', { email: ea, code: '000000', encKey: 'B'.repeat(40), signKey: KEY });
+  assert(s === 400, 'wrong login code rejected');
+  [s, r] = await req('POST', '/api/login/verify', { email: '@' + a.toUpperCase(), code: await codeFor(ea), encKey: 'B'.repeat(40), signKey: KEY });
+  assert(s === 200 && r.token, 'login A with code (new keys)'); ta = r.token;
 
   [s] = await req('GET', '/api/users/' + b, undefined, ta);
   assert(s === 404, 'private user B hidden from search');
@@ -126,6 +131,11 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exit(1); 
   const [, back] = await req('GET', '/api/media/' + r.id, undefined, tb);
   assert(back.length === blob.length && back[777] === blob[777], 'encrypted media round trip');
 
+  // phone contacts matching (hashed emails, public accounts only)
+  const crypto = require('crypto'); const eh = (e) => crypto.createHash('sha256').update('e:' + e).digest('hex');
+  [s, r] = await req('POST', '/api/contacts/match', { hashes: [eh(ea), eh(eb), eh('nobody@x.com')] }, tc);
+  assert(s === 200 && r.users.length === 1 && r.users[0].username === a, 'contact match finds public A, hides private B');
+
   // groups
   [s, r] = await req('POST', '/api/groups', { name: 'Family', members: [b, c, 'nobody_x'] }, ta);
   assert(s === 200 && r.members.length === 3 && r.admins[0] === a, 'A creates group with B + C');
@@ -160,6 +170,18 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exit(1); 
   assert(s === 200, 'forgot password request');
   [s] = await req('POST', '/api/reset', { email: ea, code: '000000x', password: 'newpassword' });
   assert(s === 400, 'wrong reset code rejected');
+  [s, r] = await req('POST', '/api/forgot', { email: ea });
+  assert(s === 429 && r.wait > 0 && r.left === 4, 'second code within a minute refused (4 left today)');
+  [s] = await req('POST', '/api/reset/verify', { email: ea, code: '123' });
+  assert(s === 400, 'reset verify: wrong code');
+  const rcode = (await (async () => { await sleep(50); return fs.readFileSync(process.env.LOG || '/tmp/srv.log', 'utf8'); })())
+    .split('\n').filter((l) => l.includes('[mail to ' + ea + '] Your SafeChat reset code')).at(-1).match(/(\d{6})/)[1];
+  [s] = await req('POST', '/api/reset/verify', { email: ea, code: rcode });
+  assert(s === 200, 'reset verify: right code');
+  [s] = await req('POST', '/api/reset', { email: ea, code: rcode, password: 'newpassword1' });
+  assert(s === 200, 'password reset');
+  [s, r] = await req('POST', '/api/login', { email: ea, password: 'newpassword1', encKey: 'B'.repeat(40), signKey: KEY });
+  assert((s === 200 && r.needCode) || (s === 429 && r.wait > 0), 'login with new password accepted (code step or resend wait)');
 
   [s, r] = await req('GET', '/api/turn', undefined, ta);
   assert(s === 200 && r.iceServers.length >= 1, 'ice servers');

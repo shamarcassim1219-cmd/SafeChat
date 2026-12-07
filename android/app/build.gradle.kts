@@ -14,8 +14,8 @@ android {
         applicationId = "com.shamar.safechat"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.12.1"
+        versionCode = 23
+        versionName = "0.16.0"
     }
 
     // fixed release key (GitHub secret SIGNING_KEY -> app/release.jks). Same key every build, so:

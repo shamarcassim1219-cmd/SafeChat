@@ -61,6 +61,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -279,7 +280,17 @@ private fun ChatRow(c: Db.Chat, onLong: () -> Unit, onClick: () -> Unit) {
 fun SelectContactScreen(onClose: () -> Unit, onOpen: (String) -> Unit) {
     val app = App.get()
     val ctx = LocalContext.current
-    val contacts = remember { app.db.contacts() }
+    val ver by app.repo.changes.collectAsState()
+    val contacts = remember(ver) { app.db.contacts() }
+    val phoneOnly by app.repo.phoneOnly.collectAsState()
+    var allowed by remember { mutableStateOf(app.repo.contactsAllowed()) }
+    var syncing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun sync() { syncing = true; scope.launch { app.repo.syncPhoneContacts(); syncing = false } }
+    val askContacts = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { ok -> allowed = ok; if (ok) sync() }
+    LaunchedEffect(Unit) { if (allowed) sync() }
     var searching by remember { mutableStateOf(false) }
     var q by remember { mutableStateOf("") }
     var newContact by remember { mutableStateOf(false) }
@@ -313,9 +324,23 @@ fun SelectContactScreen(onClose: () -> Unit, onOpen: (String) -> Unit) {
                         ctx.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
                             .putExtra(android.content.Intent.EXTRA_TEXT, "Chat with me on SafeChat: " + app.repo.inviteLink()), null))
                     } }
+                    if (!allowed) item {
+                        Column(
+                            Modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(C.Cell).padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("Find people you know", color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Allow access to your contacts", color = C.Sub, fontSize = 14.sp)
+                            Text("Allow", color = C.OnAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(C.Accent)
+                                    .clickable { askContacts.launch(android.Manifest.permission.READ_CONTACTS) }.padding(horizontal = 22.dp, vertical = 9.dp))
+                        }
+                    }
                     item {
-                        Text("Contacts on SafeChat", color = C.Sub, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
+                        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Contacts on SafeChat", color = C.Sub, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                            if (syncing) androidx.compose.material3.CircularProgressIndicator(Modifier.size(14.dp), color = C.Sub, strokeWidth = 1.5.dp)
+                        }
                     }
                 }
                 items(shown, key = { it.username }) { c ->
@@ -330,6 +355,31 @@ fun SelectContactScreen(onClose: () -> Unit, onOpen: (String) -> Unit) {
                             Text(if (c.blocked) "Blocked" else c.about.ifBlank { "@" + c.username }, color = C.Sub, fontSize = 14.sp,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 fontStyle = if (c.blocked) androidx.compose.ui.text.font.FontStyle.Italic else androidx.compose.ui.text.font.FontStyle.Normal)
+                        }
+                    }
+                }
+                val invite = phoneOnly.filter { q.isBlank() || it.name.contains(q, true) || it.email.contains(q, true) }
+                if (allowed && invite.isNotEmpty()) {
+                    item {
+                        Text("Invite to SafeChat", color = C.Sub, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 6.dp))
+                    }
+                    items(invite, key = { "p" + it.email }) { p ->
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(p.name, 44.dp, null)
+                            Spacer(Modifier.width(16.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(p.name, color = C.Text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(p.email, color = C.Sub, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text("Invite", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable {
+                                    runCatching {
+                                        ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_SENDTO, android.net.Uri.parse("mailto:" + p.email))
+                                            .putExtra(android.content.Intent.EXTRA_SUBJECT, "Chat with me on SafeChat")
+                                            .putExtra(android.content.Intent.EXTRA_TEXT, "Chat with me on SafeChat: " + app.repo.inviteLink()))
+                                    }
+                                }.padding(horizontal = 12.dp, vertical = 6.dp))
                         }
                     }
                 }
