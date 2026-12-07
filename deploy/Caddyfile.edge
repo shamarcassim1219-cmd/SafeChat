@@ -1,0 +1,8 @@
+# Edge relay in another country. It only forwards encrypted traffic to the main server.
+# Put one of these on each extra VPS (e.g. Singapore, Mumbai, Frankfurt) and add its
+# address to the app's server list. The app measures all of them and uses the fastest.
+sg.example.com {
+    reverse_proxy https://chat.example.com {
+        header_up Host chat.example.com
+    }
+}

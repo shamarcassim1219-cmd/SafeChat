@@ -1,0 +1,19 @@
+[Unit]
+Description=SafeChat relay server
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/safechat/server
+ExecStart=/usr/bin/node server.js
+Environment=PORT=8080
+Environment=DATA_DIR=/opt/safechat/data
+Environment=GOOGLE_CLIENT_ID=
+Environment=RESEND_API_KEY=
+Environment="MAIL_FROM=SafeChat <no-reply@yourdomain.com>"
+Environment=TURN_SECRET=
+Environment=TURN_URLS=
+Restart=always
+User=safechat
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,70 @@
+package com.shamar.safechat
+
+import android.app.Application
+import android.content.Context
+import okhttp3.OkHttpClient
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+class App : Application() {
+    lateinit var prefs: Prefs
+    lateinit var db: Db
+    lateinit var api: Api
+    lateinit var notifier: Notifier
+    lateinit var repo: Repo
+    lateinit var relay: Relay
+
+    /** username of the chat that is open on screen (no notification for it) */
+    @Volatile var openChat: String? = null
+
+    val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        inst = this
+        prefs = Prefs(this)
+        Crypto.init(this)
+        db = Db(this)
+        api = Api(http)
+        notifier = Notifier(this)
+        repo = Repo(this)
+        relay = Relay(this)
+    }
+
+    companion object {
+        private lateinit var inst: App
+        fun get(): App = inst
+    }
+}
+
+class Prefs(ctx: Context) {
+    private val sp = ctx.getSharedPreferences("safechat", Context.MODE_PRIVATE)
+
+    var token: String?
+        get() = sp.getString("token", null)
+        set(v) = sp.edit().putString("token", v).apply()
+
+    /** last known profile from the server (JSON) */
+    var profileJson: String
+        get() = sp.getString("profile", "{}") ?: "{}"
+        set(v) = sp.edit().putString("profile", v).apply()
+
+    val profile: JSONObject get() = JSONObject(profileJson)
+    val username: String? get() = profile.optString("username").ifBlank { null }
+    val name: String get() = profile.optString("name")
+
+    /** server that answered fastest last time (used before the socket is up) */
+    var lastServer: String?
+        get() = sp.getString("lastServer", null)
+        set(v) = sp.edit().putString("lastServer", v).apply()
+
+    val registered get() = token != null && username != null
+
+    fun clear() = sp.edit().clear().apply()
+}
