@@ -97,6 +97,7 @@ fun SettingsTab() {
     var edit by remember { mutableStateOf<String?>(null) } // "name" | "about"
     var showDelete by remember { mutableStateOf(false) }
     var showQr by remember { mutableStateOf(false) }
+    var confirmLogout by remember { mutableStateOf(false) }
     val link = remember(ver) { app.repo.inviteLink() }
 
     fun save(fields: JSONObject, ok: String? = null) = scope.launch {
@@ -116,19 +117,19 @@ fun SettingsTab() {
             LargeTitle("Settings")
             // profile card
             Row(
-                Modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.Cell).padding(14.dp),
+                Modifier.padding(16.dp).fillMaxWidth().glass(RoundedCornerShape(20.dp)).padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.clickable { pickAvatar() }) {
-                    Avatar(p.optString("name").ifBlank { "?" }, 62.dp, myAvatar)
+                    Avatar(p.optString("name").ifBlank { "?" }, 58.dp, myAvatar)
                     Box(Modifier.align(Alignment.BottomEnd).size(22.dp).clip(CircleShape).background(C.Blue), contentAlignment = Alignment.Center) {
                         Icon(Icons.Default.PhotoCamera, "Change profile photo", tint = Color.White, modifier = Modifier.size(13.dp))
                     }
                 }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f).clickable { edit = "name" }) {
-                    Text(p.optString("name"), color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                    Text(p.optString("about"), color = C.Sub, fontSize = 15.sp, maxLines = 2)
+                    Text(p.optString("name"), color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text("@" + p.optString("username"), color = C.Sub, fontSize = 14.sp, maxLines = 1)
                 }
                 IconButton(onClick = { showQr = true }, modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xFF2C2C2E))) {
                     Icon(Icons.Default.QrCode, "My QR code", tint = C.Blue, modifier = Modifier.size(20.dp))
@@ -137,11 +138,11 @@ fun SettingsTab() {
 
             IosGroup("Profile") {
                 IosRow("Name", Icons.Default.Person, C.Blue, value = p.optString("name")) { edit = "name" }
-                IosRow("About", Icons.Default.Info, Color(0xFF5856D6), value = p.optString("about").take(22)) { edit = "about" }
-                IosRow("Username", Icons.Default.AlternateEmail, Color(0xFF636366), value = p.optString("username"), chevron = false, last = true)
+                IosRow("About", Icons.Default.Info, Color(0xFF5856D6), subtitle = p.optString("about")) { edit = "about" }
+                IosRow("Username", Icons.Default.AlternateEmail, Color(0xFF636366), value = "@" + p.optString("username"), chevron = false, last = true)
             }
 
-            IosGroup("Privacy", footer = "A private account is hidden from search. Only people with your invite link or QR code can message you.") {
+            IosGroup("Privacy") {
                 IosRow("Private account", Icons.Default.Lock, Color(0xFF30B0C7), chevron = false, trailing = {
                     Switch(p.optBoolean("private"), { save(JSONObject().put("private", it), if (it) "Your account is now private" else "Your account is now public") }, colors = sw)
                 })
@@ -168,11 +169,11 @@ fun SettingsTab() {
             }
 
             IosGroup("Account") {
-                IosRow("Email", Icons.Default.Email, C.Blue, value = p.optString("email").ifBlank { "—" }, chevron = false, last = true)
+                IosRow("Email", Icons.Default.Email, C.Blue, subtitle = p.optString("email").ifBlank { "—" }, chevron = false, last = true)
             }
 
             IosGroup {
-                IosRow("Log out", Icons.AutoMirrored.Filled.Logout, Color(0xFF636366)) { app.repo.logout() }
+                IosRow("Log out", Icons.AutoMirrored.Filled.Logout, Color(0xFF636366)) { confirmLogout = true }
                 IosRow("Delete my account", Icons.Default.DeleteForever, C.Danger, danger = true, last = true) { showDelete = true }
             }
             Spacer(Modifier.size(24.dp))
@@ -198,12 +199,17 @@ fun SettingsTab() {
             text = {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                     Box(Modifier.clip(RoundedCornerShape(16.dp)).background(Color.White).padding(12.dp)) { Image(qr, "Your QR code", Modifier.size(220.dp)) }
-                    Text("Scan this with SafeChat to start a chat with me.", color = C.Sub, fontSize = 13.sp)
                 }
             },
             confirmButton = { TextButton(onClick = { showQr = false }) { Text("Done", color = C.Blue) } },
         )
     }
+    if (confirmLogout) AlertDialog(
+        onDismissRequest = { confirmLogout = false }, containerColor = C.Surface,
+        title = { Text("Log out?") },
+        confirmButton = { TextButton(onClick = { confirmLogout = false; app.repo.logout() }) { Text("Log out", color = C.Danger) } },
+        dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("Cancel", color = C.Blue) } },
+    )
     if (showDelete) DeleteAccountDialog(hasPassword = p.optBoolean("hasPassword"), username = p.optString("username")) { showDelete = false }
 }
 
@@ -220,7 +226,7 @@ private fun DeleteAccountDialog(hasPassword: Boolean, username: String, onClose:
         title = { Text("Delete account?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("This deletes your account, profile and invite link from the server, and all chats and photos on this phone. It can't be undone.", color = C.Sub)
+                Text("This can't be undone.", color = C.Sub)
                 OutlinedTextField(
                     input, { input = it }, singleLine = true,
                     label = { Text(if (hasPassword) "Your password" else "Type $username to confirm") },

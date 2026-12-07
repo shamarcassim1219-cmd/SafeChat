@@ -70,8 +70,8 @@ fun HomeScreen(onOpenChat: (String) -> Unit) {
     val unread = chats.sumOf { it.unread }
     val newStatus = remember(ver) { app.db.statuses().any { !it.viewed && it.owner != app.prefs.username } }
 
-    Scaffold(
-        containerColor = C.Bg,
+    GlassBackground { Scaffold(
+        containerColor = Color.Transparent,
         bottomBar = {
             IosTabBar(
                 listOf(
@@ -92,7 +92,7 @@ fun HomeScreen(onOpenChat: (String) -> Unit) {
                 3 -> SettingsTab()
             }
         }
-    }
+    } }
 }
 
 @Composable
@@ -102,7 +102,8 @@ private fun ChatsTab(chats: List<Db.Chat>, onOpen: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableIntStateOf(0) }
     var newChat by remember { mutableStateOf(false) }
-    val pick = rememberPhotoPicker { uri -> app.repo.postImageStatus(uri, "") }
+    var statusPhoto by remember { mutableStateOf<android.net.Uri?>(null) }
+    val pick = rememberPhotoPicker { uri -> statusPhoto = uri }
     val shown = chats.filter {
         (query.isBlank() || it.name.contains(query, true) || it.last.contains(query, true)) && (filter == 0 || it.unread > 0)
     }
@@ -142,6 +143,7 @@ private fun ChatsTab(chats: List<Db.Chat>, onOpen: (String) -> Unit) {
     }
 
     if (newChat) NewChatDialog(onDismiss = { newChat = false }, onOpen = { newChat = false; onOpen(it) })
+    statusPhoto?.let { PhotoStatusComposer(it) { statusPhoto = null } }
 }
 
 @Composable

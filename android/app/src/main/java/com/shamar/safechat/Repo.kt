@@ -328,7 +328,12 @@ class Repo(private val app: App) {
 
     fun deleteMyStatus(id: String) { app.db.deleteStatus(id); bump() }
 
-    fun viewStatus(s: Db.Status) { if (!s.viewed) { app.db.setStatusViewed(s.id); bump() } }
+    /** mark seen + tell the owner (WhatsApp "seen by") */
+    fun viewStatus(s: Db.Status) {
+        if (s.viewed || s.owner == me) return
+        app.db.setStatusViewed(s.id); bump()
+        scope.launch { sendRaw(s.owner, JSONObject().put("kind", "stseen").put("id", s.id)) }
+    }
 
     // ================= receiving =================
 
@@ -396,6 +401,10 @@ class Repo(private val app: App) {
                 "delete" -> {
                     val t = app.db.getMsg(j.optString("target"))
                     if (t != null && t.peer == from && !t.out) app.db.markDeleted(t.id)
+                }
+                "stseen" -> {
+                    val st = app.db.getStatus(j.optString("id"))
+                    if (st != null && st.owner == me) app.db.addStatusView(st.id, from, ts)
                 }
                 "missedcall" -> app.db.insertCall(Db.Call(id, from, false, j.optBoolean("video"), ts, 0, "missed"))
                 "image" -> {

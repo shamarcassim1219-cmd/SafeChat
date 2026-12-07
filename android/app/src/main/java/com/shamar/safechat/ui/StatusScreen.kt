@@ -1,6 +1,10 @@
 package com.shamar.safechat.ui
 
 import android.net.Uri
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.filled.Visibility
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -87,7 +91,8 @@ fun StatusTab(ver: Long) {
     val viewed = others.filter { (_, l) -> l.all { it.viewed } }
     var viewing by remember { mutableStateOf<List<Db.Status>?>(null) }
     var textStatus by remember { mutableStateOf(false) }
-    val pick = rememberPhotoPicker { uri -> app.repo.postImageStatus(uri, "") }
+    var photo by remember { mutableStateOf<Uri?>(null) }
+    val pick = rememberPhotoPicker { uri -> photo = uri }
 
     LazyColumn(Modifier.fillMaxSize()) {
         item {
@@ -97,7 +102,7 @@ fun StatusTab(ver: Long) {
             })
             SearchField(query, { query = it })
             Row(
-                Modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.Cell)
+                Modifier.padding(16.dp).fillMaxWidth().glass(RoundedCornerShape(18.dp))
                     .clickable { if (mine.isEmpty()) pick() else viewing = mine }.padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -123,17 +128,11 @@ fun StatusTab(ver: Long) {
         if (viewed.isNotEmpty()) item {
             IosGroup("Viewed updates") { viewed.forEachIndexed { i, (o, l) -> StatusRow(o, l, i == viewed.lastIndex) { viewing = l } } }
         }
-        item {
-            Row(Modifier.fillMaxWidth().padding(18.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Lock, null, tint = C.Sub, modifier = Modifier.size(12.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Your status updates are end-to-end encrypted", color = C.Sub, fontSize = 12.5.sp)
-            }
-        }
     }
 
     viewing?.let { StatusViewer(it, onClose = { viewing = null }) }
     if (textStatus) TextStatusComposer(onClose = { textStatus = false })
+    photo?.let { PhotoStatusComposer(it) { photo = null } }
 }
 
 @Composable
@@ -167,11 +166,16 @@ fun StatusViewer(list: List<Db.Status>, onClose: () -> Unit) {
     val mine = s.owner == app.prefs.username
     val c = remember(s.owner) { app.db.getContact(s.owner) }
     val progress = remember(s.id) { Animatable(0f) }
+    var paused by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var showViews by remember { mutableStateOf(false) }
+    val views = remember(s.id, showViews) { if (mine) app.db.statusViews(s.id) else emptyList() }
 
-    LaunchedEffect(s.id) {
+    LaunchedEffect(s.id, paused) {
         app.repo.viewStatus(s)
         if (s.kind == "image" && s.media == null) app.repo.fetchStatusMedia(s.id)
-        progress.animateTo(1f, tween(5000, easing = LinearEasing))
+        if (paused) { progress.stop(); return@LaunchedEffect }
+        progress.animateTo(1f, tween(((1f - progress.value) * 5000).toInt().coerceAtLeast(1), easing = LinearEasing))
         if (index < list.lastIndex) index++ else onClose()
     }
 
@@ -186,8 +190,17 @@ fun StatusViewer(list: List<Db.Status>, onClose: () -> Unit) {
                 s.media != null -> AsyncImage(File(s.media), null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                 else -> Text("Loading…", color = Color.White, modifier = Modifier.align(Alignment.Center))
             }
-            if (s.kind == "image" && s.body.isNotBlank()) Text(s.body, color = Color.White, fontSize = 16.sp,
-                modifier = Modifier.align(Alignment.BottomCenter).background(Color(0x88000000)).fillMaxWidth().padding(20.dp))
+            if (s.kind == "image" && s.body.isNotBlank()) Text(s.body, color = Color.White, fontSize = 16.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (mine) 90.dp else 40.dp).fillMaxWidth().background(Color(0x66000000)).padding(16.dp))
+            if (mine) Row(
+                Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 18.dp)
+                    .glass(RoundedCornerShape(22.dp), 0.14f).clickable { paused = true; showViews = true }.padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Visibility, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("${views.size}", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
 
             Column(Modifier.safeDrawingPadding().padding(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -206,10 +219,68 @@ fun StatusViewer(list: List<Db.Status>, onClose: () -> Unit) {
                         Text(if (mine) "My status" else c?.name ?: s.owner, color = Color.White, fontWeight = FontWeight.SemiBold)
                         Text(timeShort(s.ts) + " · " + clock(s.ts), color = Color(0xCCFFFFFF), fontSize = 12.sp)
                     }
-                    if (mine) IconButton(onClick = { app.repo.deleteMyStatus(s.id); onClose() }) {
+                    if (mine) IconButton(onClick = { paused = true; confirmDelete = true }) {
                         Icon(Icons.Default.Delete, "Delete status", tint = Color.White)
                     }
                 }
+            }
+        }
+    }
+    if (showViews) SeenBySheet(views) { showViews = false; paused = false }
+    if (confirmDelete) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { confirmDelete = false; paused = false }, containerColor = C.Surface,
+        title = { Text("Delete this status?") },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { confirmDelete = false; app.repo.deleteMyStatus(s.id); onClose() }) { Text("Delete", color = C.Danger) } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmDelete = false; paused = false }) { Text("Cancel", color = C.Blue) } },
+    )
+}
+
+@Composable
+private fun SeenBySheet(views: List<Pair<String, Long>>, onClose: () -> Unit) {
+    val app = App.get()
+    Dialog(onDismissRequest = onClose) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(C.Surface).padding(vertical = 14.dp)) {
+            Text("Viewed by ${views.size}", color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
+            if (views.isEmpty()) Text("No views yet", color = C.Sub, fontSize = 15.sp, modifier = Modifier.padding(18.dp))
+            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                items(views, key = { it.first }) { (u, ts) ->
+                    val c = remember(u) { app.db.getContact(u) }
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(c?.name ?: u, 42.dp, c?.avatar)
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text(c?.name ?: u, color = C.Text, fontSize = 16.sp)
+                            Text(timeShort(ts) + ", " + clock(ts), color = C.Sub, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** WhatsApp-style: preview the photo, add a caption, then send */
+@Composable
+fun PhotoStatusComposer(uri: Uri, onClose: () -> Unit) {
+    val app = App.get()
+    var caption by remember { mutableStateOf("") }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().imePadding()) {
+            AsyncImage(uri, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            IconButton(onClick = onClose, modifier = Modifier.padding(8.dp).glass(CircleShape, 0.14f)) {
+                Icon(Icons.Default.Close, "Close", tint = Color.White)
+            }
+            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f).glass(RoundedCornerShape(24.dp), 0.14f).padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    if (caption.isEmpty()) Text("Add a caption…", color = Color(0xAAFFFFFF), fontSize = 16.sp)
+                    BasicTextField(caption, { caption = it.take(300) }, textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 16.sp),
+                        cursorBrush = SolidColor(Color.White), modifier = Modifier.fillMaxWidth())
+                }
+                Spacer(Modifier.width(10.dp))
+                IconButton(
+                    onClick = { app.repo.postImageStatus(uri, caption.trim()); onClose() },
+                    modifier = Modifier.size(52.dp).clip(CircleShape).background(C.Accent),
+                ) { Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = Color.Black) }
             }
         }
     }

@@ -66,7 +66,10 @@ class Relay(private val app: App) {
     /** pick the fastest server before login (no socket yet) */
     suspend fun ensureServer(): Boolean {
         if (status.value.server != null) return true
-        val best = probeAll().filterValues { it >= 0 }.minByOrNull { it.value }?.key ?: return false
+        // a slow first TLS handshake on mobile data can miss the probe timeout:
+        // fall back to the last good / first server and let the real request decide
+        val best = probeAll().filterValues { it >= 0 }.minByOrNull { it.value }?.key
+            ?: app.prefs.lastServer ?: Config.SERVERS.first()
         app.prefs.lastServer = best
         return true
     }

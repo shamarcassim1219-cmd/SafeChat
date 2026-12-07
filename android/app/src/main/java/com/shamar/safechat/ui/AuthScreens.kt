@@ -196,7 +196,7 @@ private fun ErrorText(msg: String?) { msg?.let { Text(it, color = H.Error, fontS
 
 private fun errorOf(e: Exception) = when (e) {
     is ApiError -> e.message ?: "Something went wrong"
-    else -> "No connection. Check your internet and try again."
+    else -> "Can't reach the server. Check your internet and try again." + (e.message?.let { " ($it)" } ?: "")
 }
 
 suspend fun googleIdToken(activity: Activity): String {
@@ -228,7 +228,7 @@ private fun SmallHeader(title: String, sub: String, onBack: () -> Unit) {
     Column(Modifier.padding(start = 8.dp, end = 24.dp, top = 8.dp, bottom = 24.dp)) {
         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White) }
         Text(title, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp))
-        Text(sub, color = H.Soft, fontSize = 15.sp, modifier = Modifier.padding(start = 16.dp, top = 4.dp))
+        if (sub.isNotBlank()) Text(sub, color = H.Soft, fontSize = 15.sp, modifier = Modifier.padding(start = 16.dp, top = 4.dp))
     }
 }
 
@@ -432,17 +432,16 @@ private fun SignupScreen(onBack: () -> Unit, onSignedIn: () -> Unit) {
     }
 
     if (!codeSent) {
-        HeroPage(header = { SmallHeader("Create account", "Takes less than a minute.", onBack) }) {
+        HeroPage(header = { SmallHeader("Create account", "", onBack) }) {
             HeroField("Your name", name, { name = it.take(40) }, "Name shown to your contacts")
             UsernameField(username, { username = it }, available)
             HeroField("Email", email, { email = it.trim() }, "you@example.com", keyboard = KeyboardType.Email)
             HeroField("Password", pass, { pass = it }, "At least 8 characters", password = true)
             ErrorText(error)
             PrimaryButton("Continue", busy, enabled = username.length >= 3 && available != false && email.contains('@') && pass.length >= 8) { sendCode() }
-            Text("We'll email you a code to confirm it's really you. Your email is never shown to anyone.", fontSize = 12.sp, color = H.Muted)
         }
     } else {
-        HeroPage(header = { SmallHeader("Verify your email", "Enter the code we emailed you.", onBack = { codeSent = false; error = null }) }) {
+        HeroPage(header = { SmallHeader("Verify your email", email, onBack = { codeSent = false; error = null }) }) {
             info?.let { Text(it, color = H.Ok, fontSize = 14.sp) }
             HeroField("Verification code", code, { code = it.filter(Char::isDigit).take(6) }, "6-digit code", keyboard = KeyboardType.Number)
             ErrorText(error)
@@ -460,7 +459,6 @@ private fun SignupScreen(onBack: () -> Unit, onSignedIn: () -> Unit) {
                 Text("Change email", color = H.Link, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.clickable { codeSent = false; error = null }.padding(4.dp))
             }
-            Text("Can't find it? Check your spam folder. The code works for 15 minutes.", fontSize = 12.sp, color = H.Muted)
         }
     }
 }
@@ -476,7 +474,6 @@ private fun GoogleUsernameScreen(idToken: String, googleName: String, onBack: ()
 
     HeroPage(header = { SmallHeader("Pick a username", if (googleName.isNotBlank()) "Hi $googleName! One last step." else "One last step.", onBack) }) {
         UsernameField(username, { username = it }, available)
-        Text("You can make your account private later in Settings.", fontSize = 12.sp, color = H.Muted)
         ErrorText(error)
         PrimaryButton("Continue", busy, enabled = username.length >= 3 && available != false) {
             busy = true; error = null

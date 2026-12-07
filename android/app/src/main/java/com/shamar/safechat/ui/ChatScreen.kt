@@ -125,7 +125,7 @@ fun ChatScreen(peer: String, onBack: () -> Unit) {
     LaunchedEffect(msgs.size) { if (msgs.isNotEmpty()) listState.animateScrollToItem(msgs.size) }
     val pick = rememberPhotoPicker { uri -> app.repo.sendImage(peer, uri) }
 
-    Column(Modifier.fillMaxSize().background(C.ChatBg).imePadding()) {
+    GlassBackground { Column(Modifier.fillMaxSize().imePadding()) {
         // ---------- nav bar ----------
         Column(Modifier.fillMaxWidth().background(C.Bar).statusBarsPadding()) {
             Row(Modifier.fillMaxWidth().height(52.dp).padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -141,7 +141,7 @@ fun ChatScreen(peer: String, onBack: () -> Unit) {
                                 Icon(Icons.Default.VerifiedUser, "Verified", tint = C.Accent, modifier = Modifier.size(15.dp))
                             }
                         }
-                        Text(sub.ifBlank { "tap for contact info" }, fontSize = 13.sp, color = if (sub == "typing…" || sub == "online") C.Accent else C.Sub, maxLines = 1)
+                        if (sub.isNotBlank()) Text(sub, fontSize = 13.sp, color = if (sub == "typing…" || sub == "online") C.Accent else C.Sub, maxLines = 1)
                     }
                 }
                 IconButton(onClick = { CallActivity.start(ctx, peer, true) }) { Icon(Icons.Default.Videocam, "Video call", tint = C.Blue, modifier = Modifier.size(27.dp)) }
@@ -183,8 +183,8 @@ fun ChatScreen(peer: String, onBack: () -> Unit) {
         ) {
             IconButton(onClick = pick) { Icon(Icons.Default.Add, "Send photo", tint = C.Blue, modifier = Modifier.size(28.dp)) }
             Box(
-                Modifier.weight(1f).heightIn(min = 38.dp, max = 140.dp).clip(RoundedCornerShape(19.dp)).background(C.Cell)
-                    .border(0.5.dp, Color(0xFF48484A), RoundedCornerShape(19.dp)).padding(horizontal = 14.dp, vertical = 8.dp),
+                Modifier.weight(1f).heightIn(min = 38.dp, max = 140.dp).glass(RoundedCornerShape(19.dp), 0.08f)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (text.isEmpty()) Text("Message", color = C.Sub, fontSize = 16.sp)
@@ -205,7 +205,7 @@ fun ChatScreen(peer: String, onBack: () -> Unit) {
                 }
             }
         }
-    }
+    } }
 
     menuFor?.let { m ->
         MessageMenu(
@@ -425,8 +425,6 @@ private fun SafetyDialog(c: Db.Contact, onClose: () -> Unit) {
                 Text("@${c.username}" + if (c.about.isNotBlank()) "\n${c.about}" else "", color = C.Sub, fontSize = 14.sp)
                 HorizontalDivider(color = C.Sep)
                 Text("Safety number", color = C.Text, fontWeight = FontWeight.SemiBold)
-                Text("Compare this with the number on ${c.name}'s phone (in person or on a call). If they match, no one, not even the server, is in the middle of your chat.",
-                    color = C.Sub, fontSize = 13.sp)
                 Text(number, fontFamily = FontFamily.Monospace, fontSize = 17.sp, color = C.Text, lineHeight = 26.sp)
             }
         },

@@ -1,6 +1,9 @@
 package com.shamar.safechat.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,9 +50,9 @@ import java.util.Locale
 /** iOS dark palette */
 object C {
     val Bg = Color(0xFF000000)
-    val Bar = Color(0xF0161618)
-    val Surface = Color(0xFF1C1C1E)
-    val Cell = Color(0xFF1C1C1E)
+    val Bar = Color(0xB3161618)      // translucent (glass)
+    val Surface = Color(0xFF1C1C1E)  // dialogs stay solid
+    val Cell = Color(0x1FFFFFFF)     // glass card fill
     val Sep = Color(0xFF38383A)
     val Accent = Color(0xFF30D158)
     val Blue = Color(0xFF0A84FF)
@@ -61,6 +64,27 @@ object C {
     val Read = Color(0xFF34B7F1)
     val Danger = Color(0xFFFF453A)
     val Yellow = Color(0xFFFFD60A)
+}
+
+/** frosted-glass look: translucent fill + light edge */
+fun Modifier.glass(shape: androidx.compose.ui.graphics.Shape, fill: Float = 0.10f): Modifier = this
+    .clip(shape)
+    .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.White.copy(alpha = fill + 0.05f), Color.White.copy(alpha = fill))))
+    .border(0.6.dp, androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.05f))), shape)
+
+/** black background with two soft coloured glows so the glass has something to show */
+@Composable
+fun GlassBackground(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Box(
+        modifier.fillMaxSize().background(C.Bg).drawBehind {
+            drawCircle(androidx.compose.ui.graphics.Brush.radialGradient(listOf(Color(0x3830D158), Color.Transparent),
+                center = androidx.compose.ui.geometry.Offset(size.width * 0.1f, size.height * 0.12f), radius = size.width * 0.9f),
+                radius = size.width * 0.9f, center = androidx.compose.ui.geometry.Offset(size.width * 0.1f, size.height * 0.12f))
+            drawCircle(androidx.compose.ui.graphics.Brush.radialGradient(listOf(Color(0x300A84FF), Color.Transparent),
+                center = androidx.compose.ui.geometry.Offset(size.width * 0.95f, size.height * 0.78f), radius = size.width),
+                radius = size.width, center = androidx.compose.ui.geometry.Offset(size.width * 0.95f, size.height * 0.78f))
+        },
+    ) { content() }
 }
 
 @Composable
@@ -107,8 +131,8 @@ fun LargeTitle(title: String, left: @Composable () -> Unit = {}, right: @Composa
 @Composable
 fun SearchField(value: String, onChange: (String) -> Unit, placeholder: String = "Search") {
     Row(
-        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().height(38.dp).clip(RoundedCornerShape(10.dp)).background(C.Cell)
-            .padding(horizontal = 8.dp),
+        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().height(40.dp).glass(RoundedCornerShape(20.dp), 0.08f)
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Default.Search, null, tint = C.Sub, modifier = Modifier.size(20.dp))
@@ -126,7 +150,7 @@ fun SearchField(value: String, onChange: (String) -> Unit, placeholder: String =
 fun IosGroup(header: String? = null, footer: String? = null, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 22.dp)) {
         if (header != null) Text(header.uppercase(), color = C.Sub, fontSize = 13.sp, letterSpacing = 0.3.sp, modifier = Modifier.padding(start = 14.dp, bottom = 6.dp))
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.Cell), content = content)
+        Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(18.dp)), content = content)
         if (footer != null) Text(footer, color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp))
     }
 }
@@ -135,7 +159,8 @@ fun IosGroup(header: String? = null, footer: String? = null, content: @Composabl
 @Composable
 fun IosRow(
     title: String, icon: ImageVector? = null, tile: Color = C.Blue, value: String? = null, danger: Boolean = false,
-    chevron: Boolean = true, last: Boolean = false, trailing: (@Composable () -> Unit)? = null, onClick: (() -> Unit)? = null,
+    chevron: Boolean = true, last: Boolean = false, subtitle: String? = null,
+    trailing: (@Composable () -> Unit)? = null, onClick: (() -> Unit)? = null,
 ) {
     Row(
         Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).heightIn(min = 46.dp).padding(start = 14.dp),
@@ -148,11 +173,22 @@ fun IosRow(
             Spacer(Modifier.width(14.dp))
         }
         Column(Modifier.weight(1f)) {
-            Row(Modifier.heightIn(min = 46.dp).padding(end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(title, color = if (danger) C.Danger else C.Text, fontSize = 17.sp, modifier = Modifier.weight(1f))
-                if (value != null) Text(value, color = C.Sub, fontSize = 16.sp, maxLines = 1, modifier = Modifier.padding(start = 8.dp))
+            Row(Modifier.heightIn(min = 48.dp).padding(end = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                // title never wraps; the value shrinks (…) instead
+                Column(Modifier.weight(1f, fill = value == null)) {
+                    Text(title, color = if (danger) C.Danger else C.Text, fontSize = 16.sp, maxLines = 1, softWrap = false,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    if (subtitle != null) Text(subtitle, color = C.Sub, fontSize = 13.sp, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+                if (value != null) Text(
+                    value, color = C.Sub, fontSize = 15.sp, maxLines = 1, softWrap = false,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    modifier = Modifier.weight(1f).padding(start = 12.dp),
+                )
                 if (trailing != null) trailing()
-                else if (chevron && onClick != null && !danger) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Color(0xFF5A5A5E))
+                else if (chevron && onClick != null && !danger) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Color(0xFF5A5A5E), modifier = Modifier.size(20.dp))
             }
             if (!last) HorizontalDivider(thickness = 0.5.dp, color = C.Sep)
         }
@@ -163,13 +199,19 @@ data class TabItem(val label: String, val icon: ImageVector, val badge: Int = 0,
 
 @Composable
 fun IosTabBar(items: List<TabItem>, selected: Int, onSelect: (Int) -> Unit) {
-    Column(Modifier.fillMaxWidth().background(C.Bar)) {
-        HorizontalDivider(thickness = 0.5.dp, color = C.Sep)
-        Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(top = 6.dp, bottom = 4.dp), horizontalArrangement = Arrangement.SpaceAround) {
+    // floating glass pill, like iOS
+    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(32.dp)).background(Color(0xE01C1C1E))
+                .glass(RoundedCornerShape(32.dp), 0.06f).padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceAround,
+        ) {
             items.forEachIndexed { i, t ->
                 val c = if (i == selected) C.Accent else C.Sub
                 Column(
-                    Modifier.width(76.dp).clip(RoundedCornerShape(10.dp)).clickable { onSelect(i) }.padding(vertical = 2.dp),
+                    Modifier.width(76.dp).clip(RoundedCornerShape(24.dp))
+                        .background(if (i == selected) Color.White.copy(alpha = 0.10f) else Color.Transparent)
+                        .clickable { onSelect(i) }.padding(vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box {

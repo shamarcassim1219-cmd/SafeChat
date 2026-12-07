@@ -12,7 +12,7 @@ import android.database.sqlite.SQLiteOpenHelper
  * Incoming status: 10 unread, 11 read.  kind: text | image | sys | deleted
  * reply = JSON {id, from, text} of the quoted message; reactions = JSON {username: emoji}
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "safechat.db", null, 3) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "safechat.db", null, 4) {
 
     data class Contact(
         val username: String, val name: String, val encKey: String, val signKey: String, val verified: Boolean,
@@ -44,18 +44,20 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "safechat.db", null, 3) {
             "CREATE TABLE statuses(id TEXT PRIMARY KEY, owner TEXT, kind TEXT, body TEXT, bg INTEGER, media TEXT, meta TEXT, " +
                 "ts INTEGER, expires INTEGER, viewed INTEGER DEFAULT 0)"
         )
+        createViews(db)
         db.execSQL("CREATE TABLE calls(id TEXT PRIMARY KEY, peer TEXT, out INTEGER, video INTEGER, ts INTEGER, duration INTEGER, result TEXT)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
+        if (o == 3) { createViews(db); return } // keep chats, only add the "seen by" table
         // pre-release: start fresh
-        for (t in listOf("contacts", "messages", "statuses", "calls")) db.execSQL("DROP TABLE IF EXISTS $t")
+        for (t in listOf("contacts", "messages", "statuses", "calls", "status_views")) db.execSQL("DROP TABLE IF EXISTS $t")
         onCreate(db)
     }
 
     fun wipe() {
         val w = writableDatabase
-        for (t in listOf("contacts", "messages", "statuses", "calls")) w.execSQL("DELETE FROM $t")
+        for (t in listOf("contacts", "messages", "statuses", "calls", "status_views")) w.execSQL("DELETE FROM $t")
     }
 
     // ---------------- contacts ----------------
@@ -205,6 +207,23 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "safechat.db", null, 3) {
         writableDatabase.execSQL("UPDATE statuses SET media=? WHERE id=?", arrayOf<Any>(path, id))
 
     fun setStatusViewed(id: String) = writableDatabase.execSQL("UPDATE statuses SET viewed=1 WHERE id=?", arrayOf<Any>(id))
+
+    private fun createViews(db: SQLiteDatabase) =
+        db.execSQL("CREATE TABLE IF NOT EXISTS status_views(status TEXT, viewer TEXT, ts INTEGER, PRIMARY KEY(status, viewer))")
+
+    fun addStatusView(id: String, viewer: String, ts: Long) {
+        writableDatabase.insertWithOnConflict("status_views", null, ContentValues().apply {
+            put("status", id); put("viewer", viewer); put("ts", ts)
+        }, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    /** who saw my status, newest first */
+    fun statusViews(id: String): List<Pair<String, Long>> =
+        readableDatabase.rawQuery("SELECT viewer, ts FROM status_views WHERE status=? ORDER BY ts DESC", arrayOf(id)).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0) to c.getLong(1)) }
+        }
+
+    fun getStatus(id: String): Status? = statuses().firstOrNull { it.id == id }
 
     fun deleteStatus(id: String) = writableDatabase.execSQL("DELETE FROM statuses WHERE id=?", arrayOf<Any>(id))
 

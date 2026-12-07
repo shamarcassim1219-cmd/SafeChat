@@ -75,17 +75,14 @@ fun CallsTab(ver: Long, onOpenChat: (String) -> Unit) {
             })
             SearchField(query, { query = it })
             Row(
-                Modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.Cell).clickable { picking = true }.padding(12.dp),
+                Modifier.padding(16.dp).fillMaxWidth().glass(RoundedCornerShape(18.dp)).clickable { picking = true }.padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(40.dp).clip(CircleShape).background(Color(0xFF0F3A22)), contentAlignment = Alignment.Center) {
                     Icon(Icons.Default.AddIcCall, null, tint = C.Accent, modifier = Modifier.size(20.dp))
                 }
                 Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("New call", color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Voice or video, end-to-end encrypted", color = C.Sub, fontSize = 14.sp)
-                }
+                Text("New call", color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = C.Sub)
             }
             Text("Recent", color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp))
@@ -93,11 +90,6 @@ fun CallsTab(ver: Long, onOpenChat: (String) -> Unit) {
         if (calls.isEmpty()) item {
             Column(Modifier.fillMaxWidth().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (filter == 1) "No missed calls" else "No calls yet", color = C.Sub, fontSize = 16.sp)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Lock, null, tint = C.Sub, modifier = Modifier.size(12.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Your calls are end-to-end encrypted", color = C.Sub, fontSize = 13.sp)
-                }
             }
         }
         items(calls, key = { it.id }) { c -> CallRow(c, onInfo = { onOpenChat(c.peer) }) { CallActivity.start(ctx, c.peer, c.video) } }
@@ -110,7 +102,6 @@ fun CallsTab(ver: Long, onOpenChat: (String) -> Unit) {
         AlertDialog(
             onDismissRequest = { callWho = null }, containerColor = C.Surface,
             title = { Text(app.db.getContact(who)?.name ?: who) },
-            text = { Text("Choose call type", color = C.Sub) },
             confirmButton = { TextButton(onClick = { callWho = null; CallActivity.start(ctx, who, true) }) { Text("Video", color = C.Blue) } },
             dismissButton = { TextButton(onClick = { callWho = null; CallActivity.start(ctx, who, false) }) { Text("Voice", color = C.Blue) } },
         )

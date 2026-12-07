@@ -17,6 +17,9 @@ const MAIL_FROM = process.env.MAIL_FROM || 'SafeChat <no-reply@example.com>';
 // TURN (coturn with use-auth-secret): relays call audio/video when a direct path is blocked
 const TURN_SECRET = process.env.TURN_SECRET || '';
 const TURN_URLS = (process.env.TURN_URLS || '').split(',').map((s) => s.trim()).filter(Boolean); // e.g. turn:turn.example.com:3478?transport=udp,turns:turn.example.com:443?transport=tcp
+// or Cloudflare Realtime TURN (free 1,000 GB/month, works on port 443 over TLS: best for blocked networks)
+const CF_TURN_KEY_ID = process.env.CF_TURN_KEY_ID || '';
+const CF_TURN_API_TOKEN = process.env.CF_TURN_API_TOKEN || '';
 const STUN_URLS = (process.env.STUN_URLS || 'stun:stun.l.google.com:19302').split(',').map((s) => s.trim()).filter(Boolean);
 const MAX_MEDIA = 25 * 1024 * 1024;
 const MAX_AVATAR = 2 * 1024 * 1024;
@@ -166,6 +169,18 @@ async function verifyGoogle(idToken) {
   const j = await r.json();
   if (j.aud !== GOOGLE_CLIENT_ID || (j.email_verified !== 'true' && j.email_verified !== true)) throw new HttpError(401, 'Google sign-in failed');
   return { sub: j.sub, email: String(j.email || '').toLowerCase(), name: j.name || '' };
+}
+
+/** short-lived TURN credentials from Cloudflare Realtime (STUN + TURN over UDP/TCP/TLS-443) */
+async function cloudflareIce() {
+  const base = 'https://rtc.live.cloudflare.com/v1/turn/keys/' + encodeURIComponent(CF_TURN_KEY_ID) + '/credentials/';
+  const opts = { method: 'POST', headers: { authorization: 'Bearer ' + CF_TURN_API_TOKEN, 'content-type': 'application/json' }, body: JSON.stringify({ ttl: 6 * 3600 }) };
+  let r = await fetch(base + 'generate-ice-servers', opts);
+  if (r.status === 404) r = await fetch(base + 'generate', opts);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const j = await r.json();
+  const list = Array.isArray(j.iceServers) ? j.iceServers : [j.iceServers];
+  return list.filter((x) => x && x.urls).map((x) => ({ ...x, urls: Array.isArray(x.urls) ? x.urls : [x.urls] }));
 }
 
 const resetCodes = new Map(); // email -> {hash, exp, tries}
@@ -319,6 +334,9 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/me' && req.method === 'GET') return send(res, 200, myProfile(me));
 
     if (p === '/api/turn' && req.method === 'GET') {
+      if (CF_TURN_KEY_ID && CF_TURN_API_TOKEN) {
+        try { return send(res, 200, { iceServers: await cloudflareIce() }); } catch (e) { console.error('cloudflare turn', e.message); }
+      }
       const servers = [{ urls: STUN_URLS }];
       if (TURN_SECRET && TURN_URLS.length) {
         const username = Math.floor(Date.now() / 1000 + 6 * 3600) + ':' + me; // valid 6 hours

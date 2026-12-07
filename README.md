@@ -14,7 +14,19 @@ End-to-end encrypted chat + photos, auto server switching ekka.
   - call history (Missed rathu paatin), offline kenekta call kaloth "missed call" ekak yanava
 - **Message actions** (long-press): ❤️ reactions, Reply, Copy, Forward, Delete for me, **Delete for everyone** (paya 48 athulatha)
 
-## Calls sandaha TURN server eka (vadagath)
+## Calls sandaha TURN (vadagath)
+
+**Lesima vidiya: Cloudflare Realtime TURN (free, masekata 1,000 GB).** VPS ekak ona naha, port 443 eke TLS haraha vada karana nisa block karana networks valata hondai.
+
+1. Cloudflare dashboard → **Realtime** → **TURN Server** → **Create** → `safechat`
+2. **Turn Token ID** saha **API Token** copy karaganna
+3. Server eke (`termux-start.sh` hari `safechat.service`):
+   ```
+   CF_TURN_KEY_ID=...
+   CF_TURN_API_TOKEN=...
+   ```
+
+### Nathnam: oyaage coturn server eka
 
 Network deka athara direct connect venna bari velāvata (mobile data, office Wi-Fi, block karapu networks) call eka TURN server eka haraha yanava.
 Eke penne encrypted packets vitharai.

@@ -17,7 +17,7 @@ class Api(private val http: OkHttpClient) {
     private val json = "application/json".toMediaType()
     private val bin = "application/octet-stream".toMediaType()
     private val probeClient by lazy {
-        http.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(3, TimeUnit.SECONDS).build()
+        http.newBuilder().connectTimeout(6, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS).build()
     }
 
     private val app get() = App.get()
