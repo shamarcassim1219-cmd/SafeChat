@@ -91,6 +91,7 @@ class MainActivity : FragmentActivity() {
     private fun handle(i: Intent?) {
         i?.getStringExtra("peer")?.let { openPeer.value = it }
         i?.data?.takeIf { it.scheme == "safechat" && it.host == "invite" }?.lastPathSegment?.let { invite.value = it }
+        i?.data?.takeIf { it.scheme == "safechat" && it.host == "group" }?.lastPathSegment?.let { invite.value = "g/$it" }
     }
 }
 
@@ -117,7 +118,10 @@ private fun Root(openPeer: String?, invite: String?, consumed: () -> Unit) {
     LaunchedEffect(openPeer) {
         if (openPeer != null) { stack.clear(); stack.add(Screen.Chat(openPeer)); consumed() }
     }
+    var joinCode by remember { mutableStateOf<String?>(null) }
+    joinCode?.let { code -> com.shamar.safechat.ui.JoinGroupDialog(code, onClose = { joinCode = null }) { joinCode = null; stack.clear(); stack.add(Screen.Chat(it)) } }
     LaunchedEffect(invite) {
+        if (invite != null && invite.startsWith("g/")) { consumed(); joinCode = invite.removePrefix("g/"); return@LaunchedEffect }
         if (invite != null) {
             consumed()
             try {
@@ -129,11 +133,13 @@ private fun Root(openPeer: String?, invite: String?, consumed: () -> Unit) {
         }
     }
 
-    BackHandler(enabled = stack.isNotEmpty()) { stack.removeAt(stack.lastIndex) }
+    val nav by app.navigate.collectAsState()
+    LaunchedEffect(nav) { nav?.let { stack.add(Screen.Chat(it)); app.navigate.value = null } }
+        BackHandler(enabled = stack.isNotEmpty()) { stack.removeAt(stack.lastIndex) }
     val back = { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) }
 
     when (val top = stack.lastOrNull()) {
         null -> HomeScreen(onOpenChat = { stack.add(Screen.Chat(it)) })
-        is Screen.Chat -> ChatScreen(top.peer, onBack = { back() })
+        is Screen.Chat -> androidx.compose.runtime.key(top.peer) { ChatScreen(top.peer, onBack = { back() }) }
     }
 }

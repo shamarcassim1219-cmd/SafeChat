@@ -1,5 +1,12 @@
 package com.shamar.safechat.ui
 
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.layout.height
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -9,7 +16,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,85 +61,90 @@ fun CallsTab(ver: Long, onOpenChat: (String) -> Unit) {
     val app = App.get()
     val ctx = LocalContext.current
     val all = remember(ver) { app.db.calls() }
-    var filter by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
-    var picking by remember { mutableStateOf(false) }
-    var callWho by remember { mutableStateOf<String?>(null) }
-    val calls = all.filter { (filter == 0 || isMissed(it)) && (query.isBlank() || (app.db.getContact(it.peer)?.name ?: it.peer).contains(query, true)) }
+    var searching by remember { mutableStateOf(false) }
+    var picking by remember { mutableStateOf<Boolean?>(null) } // null = closed, true = video
+    var clearAsk by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    val calls = all.filter { query.isBlank() || (app.db.getContact(it.peer)?.name ?: it.peer).contains(query, true) }
 
-    LazyColumn(Modifier.fillMaxSize()) {
-        item {
-            LargeTitle("Calls", right = {
-                Row(Modifier.padding(end = 4.dp).clip(RoundedCornerShape(9.dp)).background(C.Cell).padding(2.dp)) {
-                    listOf("All", "Missed").forEachIndexed { i, t ->
-                        Text(t, color = if (filter == i) C.Text else Color(0xFFEBEBF5), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clip(RoundedCornerShape(7.dp)).background(if (filter == i) Color(0xFF636366) else Color.Transparent)
-                                .clickable { filter = i }.padding(horizontal = 14.dp, vertical = 5.dp))
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize()) {
+            item {
+                LargeTitle("Calls", right = {
+                    IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(Icons.Default.Search, "Search", tint = C.Text) }
+                    Box {
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More", tint = C.Text) }
+                        DropdownMenu(menu, { menu = false }, containerColor = C.Menu) {
+                            DropdownMenuItem({ Text("Clear call log", color = C.Text) }, { menu = false; clearAsk = true })
+                        }
+                    }
+                })
+                if (searching) SearchField(query, { query = it })
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    QuickAction(Icons.Default.Call, "Call") { picking = false }
+                    QuickAction(Icons.Default.Videocam, "Video") { picking = true }
+                    QuickAction(Icons.Default.Share, "Invite") {
+                        ctx.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(android.content.Intent.EXTRA_TEXT, "Chat with me on SafeChat: " + app.repo.inviteLink()), null))
                     }
                 }
-                IconButton(onClick = { picking = true }) { Icon(Icons.Default.AddIcCall, "New call", tint = C.Blue) }
-            })
-            SearchField(query, { query = it })
-            Row(
-                Modifier.padding(16.dp).fillMaxWidth().glass(RoundedCornerShape(18.dp)).clickable { picking = true }.padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.size(40.dp).clip(CircleShape).background(Color(0xFF0F3A22)), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.AddIcCall, null, tint = C.Accent, modifier = Modifier.size(20.dp))
+                Text("Recent", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 16.dp, top = 6.dp, bottom = 4.dp))
+            }
+            if (calls.isEmpty()) item {
+                Column(Modifier.fillMaxWidth().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Default.Call, null, tint = C.Sub, modifier = Modifier.size(34.dp))
                 }
-                Spacer(Modifier.width(12.dp))
-                Text("New call", color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = C.Sub)
             }
-            Text("Recent", color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp))
+            items(calls, key = { it.id }) { c -> CallRow(c, onOpen = { onOpenChat(c.peer) }) { CallActivity.start(ctx, c.peer, c.video) } }
+            item { Spacer(Modifier.height(90.dp)) }
         }
-        if (calls.isEmpty()) item {
-            Column(Modifier.fillMaxWidth().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (filter == 1) "No missed calls" else "No calls yet", color = C.Sub, fontSize = 16.sp)
-            }
-        }
-        items(calls, key = { it.id }) { c -> CallRow(c, onInfo = { onOpenChat(c.peer) }) { CallActivity.start(ctx, c.peer, c.video) } }
+        Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) { Fab(Icons.Default.AddIcCall, "New call") { picking = false } }
     }
 
-    if (picking) ContactPicker("New call", multi = false, confirm = "", onDismiss = { picking = false }) { picked ->
-        picking = false; callWho = picked.firstOrNull()
+    picking?.let { video ->
+        ContactPicker(if (video) "Video call" else "Voice call", multi = false, confirm = "", onDismiss = { picking = null }) { picked ->
+            picking = null; picked.firstOrNull()?.let { CallActivity.start(ctx, it, video) }
+        }
     }
-    callWho?.let { who ->
-        AlertDialog(
-            onDismissRequest = { callWho = null }, containerColor = C.Surface,
-            title = { Text(app.db.getContact(who)?.name ?: who) },
-            confirmButton = { TextButton(onClick = { callWho = null; CallActivity.start(ctx, who, true) }) { Text("Video", color = C.Blue) } },
-            dismissButton = { TextButton(onClick = { callWho = null; CallActivity.start(ctx, who, false) }) { Text("Voice", color = C.Blue) } },
-        )
+    if (clearAsk) AlertDialog(
+        onDismissRequest = { clearAsk = false }, containerColor = C.Surface,
+        title = { Text("Clear call log?") },
+        confirmButton = { TextButton(onClick = { app.db.clearCalls(); app.repo.bump(); clearAsk = false }) { Text("Clear", color = C.Danger) } },
+        dismissButton = { TextButton(onClick = { clearAsk = false }) { Text("Cancel", color = C.Text) } },
+    )
+}
+
+@Composable
+private fun QuickAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(6.dp)) {
+        Box(Modifier.size(60.dp).clip(CircleShape).background(C.Cell), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = C.Text, modifier = Modifier.size(26.dp))
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(label, color = C.Sub, fontSize = 14.sp)
     }
 }
 
 private fun isMissed(c: Db.Call) = !c.out && (c.result == "missed" || c.result == "declined")
 
 @Composable
-private fun CallRow(call: Db.Call, onInfo: () -> Unit, onCall: () -> Unit) {
+private fun CallRow(call: Db.Call, onOpen: () -> Unit, onCall: () -> Unit) {
     val c = remember(call.peer) { App.get().db.getContact(call.peer) }
     val missed = isMissed(call)
-    Row(Modifier.fillMaxWidth().clickable(onClick = onCall).padding(start = 16.dp).height(66.dp), verticalAlignment = Alignment.CenterVertically) {
-        Avatar(c?.name ?: call.peer, 44.dp, c?.avatar)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f).fillMaxSize()) {
-            Row(Modifier.weight(1f).padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(c?.name ?: call.peer, color = if (missed) C.Danger else C.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        val icon = when { call.out -> Icons.AutoMirrored.Filled.CallMade; missed -> Icons.AutoMirrored.Filled.CallMissed; else -> Icons.AutoMirrored.Filled.CallReceived }
-                        Icon(if (call.video) Icons.Default.Videocam else icon, null, tint = C.Sub, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        val label = when { missed -> "Missed"; call.out -> "Outgoing"; else -> "Incoming" }
-                        val dur = if (call.duration > 0) " · ${call.duration / 60}:${(call.duration % 60).toString().padStart(2, '0')}" else ""
-                        Text(label + dur, color = C.Sub, fontSize = 14.sp)
-                    }
-                }
-                Text(timeShort(call.ts), color = C.Sub, fontSize = 15.sp, modifier = Modifier.padding(end = 4.dp))
-                IconButton(onClick = onInfo) { Icon(if (call.video) Icons.Default.Videocam else Icons.Default.Call, "Open chat", tint = C.Blue, modifier = Modifier.size(22.dp)) }
+    Row(Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Avatar(c?.name ?: call.peer, 52.dp, c?.avatar)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(c?.name ?: call.peer, color = if (missed) C.Missed else C.Text, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val icon = when { call.out -> Icons.AutoMirrored.Filled.CallMade; missed -> Icons.AutoMirrored.Filled.CallMissed; else -> Icons.AutoMirrored.Filled.CallReceived }
+                Icon(icon, null, tint = if (missed) C.Missed else C.Sub, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                val dur = if (call.duration > 0) " · ${call.duration / 60}:${(call.duration % 60).toString().padStart(2, '0')}" else ""
+                Text(timeShort(call.ts).let { if (it.contains(':')) "Today, $it" else it + ", " + clock(call.ts) } + dur, color = C.Sub, fontSize = 15.sp)
             }
-            HorizontalDivider(thickness = 0.5.dp, color = C.Sep)
         }
+        IconButton(onClick = onCall) { Icon(if (call.video) Icons.Default.Videocam else Icons.Default.Call, if (call.video) "Video call" else "Voice call", tint = C.Text) }
     }
 }

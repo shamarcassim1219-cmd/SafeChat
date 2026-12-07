@@ -92,6 +92,25 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exit(1); 
   const wb2 = await ws(tb); await sleep(150);
   assert(!wb2.inbox.some((m) => m.id === 'm3'), 'blocked user messages dropped');
 
+  // push wake + queued call signal
+  await req('POST', '/api/block', { user: a, on: false }, tb);
+  [s, r] = await req('POST', '/api/push', { token: 'fcm-token-b' }, tb);
+  assert(s === 200 && r.ok, 'push token saved');
+  wb2.close(); await sleep(200);
+  wa.inbox.length = 0;
+  wa.j({ t: 'sig', to: b, c: 'b2ZmZXI=' }); await sleep(150);
+  assert(!wa.inbox.some((m) => m.t === 'sig-offline'), 'call to sleeping B is held, not refused');
+  wa.j({ t: 'msg', id: 'm4', to: b, c: 'eA==' }); await sleep(150);
+  const logp = fs.readFileSync(process.env.LOG || '/tmp/srv.log', 'utf8');
+  assert(logp.includes('[push] call -> ' + b) && logp.includes('[push] msg -> ' + b), 'B woken by push');
+  const wb3 = await ws(tb); await sleep(150);
+  assert(wb3.inbox.some((m) => m.t === 'sig' && m.from === a) && wb3.inbox.some((m) => m.id === 'm4'), 'woken B gets call signal + message');
+  wb3.close();
+  await req('POST', '/api/push', { token: '' }, tb);
+  wa.inbox.length = 0;
+  wa.j({ t: 'sig', to: b, c: 'b2ZmZXI=' }); await sleep(150);
+  assert(wa.inbox.some((m) => m.t === 'sig-offline'), 'no push token -> offline');
+
   // profile + avatar
   [s, r] = await req('POST', '/api/profile', { about: 'Busy', hideLastSeen: true }, ta);
   assert(r.about === 'Busy' && r.hideLastSeen, 'profile update');
@@ -106,6 +125,35 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exit(1); 
   [s, r] = await req('POST', '/api/media', blob, ta);
   const [, back] = await req('GET', '/api/media/' + r.id, undefined, tb);
   assert(back.length === blob.length && back[777] === blob[777], 'encrypted media round trip');
+
+  // groups
+  [s, r] = await req('POST', '/api/groups', { name: 'Family', members: [b, c, 'nobody_x'] }, ta);
+  assert(s === 200 && r.members.length === 3 && r.admins[0] === a, 'A creates group with B + C');
+  const gid = r.id, ginv = r.invite;
+  [s] = await req('GET', '/api/users/' + b, undefined, tc);
+  assert(s === 200, 'group members can see each other (C sees private B)');
+  const ga = await ws(ta), gb = await ws(tb), gc = await ws(tc); await sleep(150);
+  gc.j({ t: 'gmsg', g: gid, id: 'gm1', cs: { [a]: 'YQ==', [b]: 'Yg==', zz: 'eA==' } }); await sleep(150);
+  assert(ga.inbox.some((m) => m.id === 'gm1' && m.g === gid && m.c === 'YQ==') && gb.inbox.some((m) => m.id === 'gm1' && m.c === 'Yg=='), 'group message fan-out');
+  assert(gc.inbox.some((m) => m.t === 'sent' && m.id === 'gm1'), 'group message sent ack');
+  [s] = await req('POST', '/api/groups/' + gid, { name: 'X' }, tc);
+  assert(s === 403, 'only admins rename');
+  [s, r] = await req('POST', '/api/groups/' + gid + '/remove', { user: c }, ta);
+  assert(s === 200 && !r.members.includes(c), 'admin removes C');
+  await sleep(100);
+  assert(gc.inbox.some((m) => m.t === 'group' && m.id === gid), 'removed member told to re-sync');
+  gc.j({ t: 'gmsg', g: gid, id: 'gm2', cs: { [a]: 'YQ==' } }); await sleep(150);
+  assert(gc.inbox.some((m) => m.t === 'err' && m.id === 'gm2'), 'removed member cannot post');
+  [s, r] = await req('GET', '/api/groups/join/' + ginv, undefined, tc);
+  assert(s === 200 && r.name === 'Family', 'group invite preview');
+  [s, r] = await req('POST', '/api/groups/join/' + ginv, undefined, tc);
+  assert(s === 200 && r.members.includes(c), 'join with group link');
+  gb.j({ t: 'gsig', g: gid, to: c, c: 'b2Zm' }); await sleep(150);
+  assert(gc.inbox.some((m) => m.t === 'sig' && m.g === gid && m.from === b), 'group call signal');
+  [s] = await req('POST', '/api/groups/' + gid + '/leave', undefined, tc);
+  [s, r] = await req('GET', '/api/groups', undefined, tc);
+  assert(s === 200 && r.groups.length === 0, 'C left the group');
+  ga.close(); gb.close(); gc.close();
 
   // forgot password (code is printed in server log when no mail key)
   [s] = await req('POST', '/api/forgot', { email: ea });

@@ -83,7 +83,22 @@ class Repo(private val app: App) {
         return j.getString("username")
     }
 
-    fun logout() = onSignedOut()
+    fun logout() {
+        val t = app.prefs.token
+        if (t != null) scope.launch { runCatching { app.api.push("", t) } } // stop push to this phone
+        onSignedOut()
+    }
+
+    /** send this phone's Firebase push token to the server (no-op when Firebase isn't set up) */
+    fun registerPush(token: String? = null) {
+        if (!app.prefs.registered) return
+        if (token != null) { scope.launch { runCatching { app.api.push(token) } }; return }
+        try {
+            com.google.firebase.messaging.FirebaseMessaging.getInstance().token.addOnSuccessListener { t ->
+                if (t != null) scope.launch { runCatching { app.api.push(t) } }
+            }
+        } catch (_: Throwable) { } // no google-services.json -> no push, the background service still works
+    }
 
     suspend fun deleteAccount(password: String?, confirm: String?) {
         app.api.deleteAccount(password, confirm)
@@ -113,7 +128,7 @@ class Repo(private val app: App) {
             local == null -> app.db.upsertContact(fresh)
             local.encKey != fresh.encKey || local.signKey != fresh.signKey -> {
                 app.db.upsertContact(fresh)
-                sysMsg(u, "⚠ ${fresh.name}'s security code changed (they may have a new phone). Verify it in the chat menu.")
+                sysMsg(u, "${fresh.name}'s security code changed (they may have a new phone). Verify it in the chat menu.")
             }
             else -> app.db.upsertContact(fresh.copy(verified = local.verified))
         }
@@ -126,6 +141,7 @@ class Repo(private val app: App) {
     /** local contact, or fetch keys/profile from the server. refresh=true re-checks keys (detects key changes). */
     suspend fun contact(u: String, refresh: Boolean = false): Db.Contact? {
         val local = app.db.getContact(u)
+        if (isGroup(u)) return local
         if (local != null && !refresh) return local
         val j = try { app.api.user(u) } catch (e: Exception) { return local } ?: return local
         return saveContact(j)
@@ -153,6 +169,7 @@ class Repo(private val app: App) {
     }
 
     fun sendTyping(peer: String) {
+        if (isGroup(peer)) return
         val now = System.currentTimeMillis()
         if (now - lastTypingSent < 3000) return
         lastTypingSent = now
@@ -162,32 +179,133 @@ class Repo(private val app: App) {
     // ================= sending =================
 
     /** quoted message as stored/sent: {id, from, text} */
-    fun replyJson(m: Db.Msg): JSONObject = JSONObject().put("id", m.id).put("from", if (m.out) me else m.peer)
-        .put("text", when (m.kind) { "image" -> "📷 Photo"; else -> m.body.take(200) })
+    fun replyJson(m: Db.Msg): JSONObject = JSONObject().put("id", m.id).put("from", if (m.out) me else (m.sender ?: m.peer))
+        .put("text", summary(m).take(200))
 
-    fun sendText(peer: String, text: String, replyTo: Db.Msg? = null, fwd: Boolean = false) {
+    /** one-line text for a message (chat list, reply quote, search) */
+    fun summary(m: Db.Msg): String = when (m.kind) {
+        "image" -> m.body.ifBlank { "Photo" }
+        "video" -> "Video"
+        "voice" -> "Voice message"
+        "file" -> m.body
+        "location" -> if (m.meta?.contains("\"live\":true") == true) "Live location" else "Location"
+        "contact" -> "Contact: " + m.body
+        "deleted" -> "This message was deleted"
+        else -> m.body
+    }
+
+    fun sendText(peer: String, text: String, replyTo: Db.Msg? = null, fwd: Boolean = false, preview: JSONObject? = null) {
         val reply = replyTo?.let { replyJson(it) }
         val m = Db.Msg(UUID.randomUUID().toString(), peer, true, "text", text, null, null, System.currentTimeMillis(), 0,
-            reply = reply?.toString(), fwd = fwd)
+            reply = reply?.toString(), fwd = fwd, preview = preview?.toString())
         app.db.insertMsg(m); bump(); lastTypingSent = 0
-        scope.launch { dispatch(m.id, peer, textPayload(text, reply, fwd)) }
+        scope.launch { dispatch(m.id, peer, textPayload(text, reply, fwd, preview)) }
     }
 
-    private fun textPayload(text: String, reply: JSONObject?, fwd: Boolean) = JSONObject().put("kind", "text").put("body", text).apply {
-        if (reply != null) put("reply", reply)
-        if (fwd) put("fwd", true)
+    private fun textPayload(text: String, reply: JSONObject?, fwd: Boolean, preview: JSONObject? = null) =
+        JSONObject().put("kind", "text").put("body", text).apply {
+            if (reply != null) put("reply", reply)
+            if (fwd) put("fwd", true)
+            if (preview != null) put("preview", preview)
+        }
+
+    // ---------------- link previews (fetched by the sender, like WhatsApp) ----------------
+
+    private val previewCache = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+
+    suspend fun linkPreview(url: String): JSONObject? = previewCache[url] ?: kotlinx.coroutines.withContext(Dispatchers.IO) {
+        try { LinkPreview.fetch(app.http, url)?.also { previewCache[url] = it } } catch (_: Exception) { null }
     }
 
-    fun sendImage(peer: String, uri: Uri) = scope.launch {
-        val bytes = Images.compress(app, uri) ?: return@launch
-        sendImageBytes(peer, bytes, false)
+    // ---------------- files + videos ----------------
+
+    /** a picked document or video; false when it is too big */
+    fun sendFile(peer: String, uri: Uri, asVideo: Boolean? = null, caption: String = "", once: Boolean = false): Boolean {
+        val info = Files.info(app, uri)
+        if (info.size > Config.MAX_FILE) return false
+        scope.launch {
+            val id = UUID.randomUUID().toString()
+            val video = asVideo ?: info.mime.startsWith("video/")
+            val dest = File(app.filesDir, "media/$id.${Files.ext(info.name, info.mime)}").apply { parentFile?.mkdirs() }
+            try {
+                app.contentResolver.openInputStream(uri)?.use { inp -> dest.outputStream().use { inp.copyTo(it) } } ?: return@launch
+            } catch (_: Exception) { return@launch }
+            if (dest.length() > Config.MAX_FILE) { dest.delete(); return@launch }
+            val meta = JSONObject().put("name", info.name).put("size", dest.length()).put("mime", info.mime)
+            if (video) Files.videoInfo(dest)?.let { (thumb, dur) -> meta.put("thumb", thumb).put("dur", dur) }
+            if (video && caption.isNotBlank()) meta.put("caption", caption.take(4000))
+            if (video && once) meta.put("once", true)
+            app.db.insertMsg(Db.Msg(id, peer, true, if (video) "video" else "file", info.name, dest.path, meta.toString(),
+                System.currentTimeMillis(), 0)); bump()
+            uploadAndSend(id, peer, dest)
+        }
+        return true
     }
 
-    private suspend fun sendImageBytes(peer: String, bytes: ByteArray, fwd: Boolean) {
+    /** download state for the UI (ids being fetched) */
+    val busy = MutableStateFlow<Set<String>>(emptySet())
+
+    // ---------------- starred ----------------
+
+    fun setStarred(m: Db.Msg, on: Boolean) { app.db.setStarred(m.id, on); bump() }
+
+    /** [hd] keeps full resolution; [once] = view once */
+    fun sendImage(peer: String, uri: Uri, caption: String = "", hd: Boolean = false, once: Boolean = false) = scope.launch {
+        val bytes = (if (hd) Images.compress(app, uri, 4096, 92) else Images.compress(app, uri)) ?: return@launch
+        sendImageBytes(peer, bytes, false, caption, once)
+    }
+
+    private suspend fun sendImageBytes(peer: String, bytes: ByteArray, fwd: Boolean, caption: String = "", once: Boolean = false) {
         val id = UUID.randomUUID().toString()
         val f = File(app.filesDir, "media/$id.jpg").apply { parentFile?.mkdirs(); writeBytes(bytes) }
-        app.db.insertMsg(Db.Msg(id, peer, true, "image", "", f.path, null, System.currentTimeMillis(), 0, fwd = fwd)); bump()
+        val meta = if (once) JSONObject().put("once", true).toString() else null
+        app.db.insertMsg(Db.Msg(id, peer, true, "image", caption.take(4000), f.path, meta, System.currentTimeMillis(), 0, fwd = fwd)); bump()
         uploadAndSend(id, peer, f)
+    }
+
+    fun isOnce(m: Db.Msg) = m.meta?.contains("\"once\":true") == true
+
+    /** receiver closed a view-once photo / video: wipe it here and tell the sender */
+    fun openedOnce(m: Db.Msg) = scope.launch {
+        if (m.out || !isOnce(m)) return@launch
+        m.media?.let { File(it).delete() }
+        val meta = runCatching { JSONObject(m.meta ?: "{}") }.getOrDefault(JSONObject())
+        listOf("id", "key", "iv", "thumb").forEach { meta.remove(it) }
+        app.db.setMeta(m.id, meta.put("opened", true).toString()); app.db.clearMedia(m.id); bump()
+        sendRaw(m.peer, JSONObject().put("kind", "opened").put("target", m.id))
+    }
+
+    // ---------------- location ----------------
+
+    /** one-off pin, or live location for [liveMs] */
+    fun sendLocation(peer: String, lat: Double, lng: Double, liveMs: Long = 0) {
+        val id = UUID.randomUUID().toString()
+        val until = if (liveMs > 0) System.currentTimeMillis() + liveMs else 0L
+        val meta = JSONObject().put("lat", lat).put("lng", lng).put("live", liveMs > 0).put("until", until)
+        app.db.insertMsg(Db.Msg(id, peer, true, "location", "", null, meta.toString(), System.currentTimeMillis(), 0)); bump()
+        scope.launch { dispatch(id, peer, JSONObject().put("kind", "location").put("lat", lat).put("lng", lng).put("live", liveMs > 0).put("until", until)) }
+        if (liveMs > 0) LiveLocationService.start(app, id, peer, until)
+    }
+
+    /** a live location update from [LiveLocationService] */
+    fun liveUpdate(id: String, peer: String, lat: Double, lng: Double, stop: Boolean = false) = scope.launch {
+        app.db.getMsg(id)?.let { m ->
+            val meta = runCatching { JSONObject(m.meta ?: "{}") }.getOrDefault(JSONObject())
+            if (!stop) meta.put("lat", lat).put("lng", lng) else meta.put("until", System.currentTimeMillis())
+            app.db.setMeta(id, meta.toString()); bump()
+        }
+        sendRaw(peer, JSONObject().put("kind", "liveloc").put("target", id).put("lat", lat).put("lng", lng).put("stop", stop))
+    }
+
+    fun stopLive(m: Db.Msg) { LiveLocationService.stop(app, m.id); liveUpdate(m.id, m.peer, 0.0, 0.0, stop = true) }
+
+    // ---------------- contact card ----------------
+
+    fun sendContact(peer: String, c: Db.Contact) {
+        val id = UUID.randomUUID().toString()
+        val meta = JSONObject().put("username", c.username).put("name", c.name)
+        app.db.insertMsg(Db.Msg(id, peer, true, "contact", c.name, null, meta.toString(), System.currentTimeMillis(), 0)); bump()
+        scope.launch { dispatch(id, peer, JSONObject().put("kind", "contact").put("username", c.username).put("name", c.name)) }
     }
 
     // ---------------- message actions ----------------
@@ -195,10 +313,20 @@ class Repo(private val app: App) {
     fun forward(m: Db.Msg, peers: List<String>) = scope.launch {
         for (p in peers) when (m.kind) {
             "text" -> sendText(p, m.body, fwd = true)
-            "image" -> m.media?.let { sendImageBytes(p, File(it).readBytes(), true) }
+            "image" -> if (!isOnce(m)) m.media?.let { sendImageBytes(p, File(it).readBytes(), true, m.body) }
+            "location" -> runCatching { JSONObject(m.meta ?: "{}") }.getOrNull()?.let { sendLocation(p, it.optDouble("lat"), it.optDouble("lng")) }
+            "contact" -> app.db.getContact(runCatching { JSONObject(m.meta ?: "{}").optString("username") }.getOrDefault(""))?.let { sendContact(p, it) }
             "voice" -> m.media?.let { src ->
                 val tmp = File(app.cacheDir, "fwd_${UUID.randomUUID()}.m4a"); File(src).copyTo(tmp)
                 sendVoice(p, tmp, m.body.toLongOrNull() ?: 0)
+            }
+            "file", "video" -> m.media?.let { src ->
+                val id = UUID.randomUUID().toString()
+                val dest = File(app.filesDir, "media/$id.${File(src).extension}"); File(src).copyTo(dest)
+                val meta = runCatching { JSONObject(m.meta ?: "{}") }.getOrDefault(JSONObject())
+                    .apply { remove("id"); remove("key"); remove("iv") }
+                app.db.insertMsg(Db.Msg(id, p, true, m.kind, m.body, dest.path, meta.toString(), System.currentTimeMillis(), 0, fwd = true)); bump()
+                uploadAndSend(id, p, dest)
             }
         }
     }
@@ -244,6 +372,13 @@ class Repo(private val app: App) {
             val j = JSONObject(String(inner))
             if (j.optString("from") != from || j.optString("to") != me || j.optString("kind") != "call") return
             if (System.currentTimeMillis() - j.optLong("ts") > 60_000) return // stale / replayed
+            val g = o.optString("g")
+            if (j.optString("g") != g) return
+            if (g.isNotEmpty()) {
+                val grp = groupFor(g, from) ?: return
+                com.shamar.safechat.call.GroupCall.onSignal(app, grp, from, j)
+                return
+            }
             com.shamar.safechat.call.CallManager.onSignal(app, from, j)
         } catch (_: Exception) {}
     }
@@ -252,7 +387,14 @@ class Repo(private val app: App) {
         app.db.setStatus(m.id, 0); bump()
         when (m.kind) {
             "text" -> dispatch(m.id, m.peer, textPayload(m.body, m.reply?.let { JSONObject(it) }, m.fwd))
-            "image", "voice" -> m.media?.let { uploadAndSend(m.id, m.peer, File(it)) }
+            "image", "voice", "file", "video" -> m.media?.let { uploadAndSend(m.id, m.peer, File(it)) }
+            "location" -> runCatching { JSONObject(m.meta ?: "{}") }.getOrNull()?.let {
+                dispatch(m.id, m.peer, JSONObject().put("kind", "location").put("lat", it.optDouble("lat")).put("lng", it.optDouble("lng"))
+                    .put("live", it.optBoolean("live")).put("until", it.optLong("until")))
+            }
+            "contact" -> runCatching { JSONObject(m.meta ?: "{}") }.getOrNull()?.let {
+                dispatch(m.id, m.peer, JSONObject().put("kind", "contact").put("username", it.optString("username")).put("name", it.optString("name")))
+            }
         }
     }
 
@@ -284,6 +426,29 @@ class Repo(private val app: App) {
 
     fun deleteChat(u: String) { app.db.clearChat(u); bump() }
 
+    /** locked chats are hidden from the list and need the phone's lock to open */
+    fun setLocked(u: String, on: Boolean) { app.db.setFlag(u, "locked", if (on) 1 else 0); bump() }
+
+    // ---------------- edit / pin ----------------
+
+    /** own text messages, up to 15 minutes old (like WhatsApp) */
+    fun canEdit(m: Db.Msg) = m.out && m.kind == "text" && m.status >= 0 && System.currentTimeMillis() - m.ts < 15 * 60_000L
+
+    fun editMessage(m: Db.Msg, text: String) = scope.launch {
+        val t = text.trim()
+        if (!canEdit(m) || t.isEmpty() || t == m.body) return@launch
+        app.db.edit(m.id, t); bump()
+        sendRaw(m.peer, JSONObject().put("kind", "edit").put("target", m.id).put("body", t))
+    }
+
+    /** pin a message at the top of the chat for both people (null = unpin) */
+    fun pinMessage(peer: String, m: Db.Msg?) = scope.launch {
+        app.db.setPinnedMsg(peer, m?.id)
+        sysMsg(peer, if (m != null) "You pinned a message" else "You unpinned a message")
+        bump()
+        sendRaw(peer, JSONObject().put("kind", "pin").put("target", m?.id ?: ""))
+    }
+
     fun setDisappearing(peer: String, seconds: Long) = scope.launch {
         if (contact(peer) == null) return@launch
         app.db.setFlag(peer, "ephemeral", seconds)
@@ -311,6 +476,14 @@ class Repo(private val app: App) {
             dispatch(id, peer, JSONObject().put("kind", kind).put("media", uploadMedia(f)).apply {
                 if (m?.fwd == true) put("fwd", true)
                 if (kind == "voice") put("dur", m?.body?.toLongOrNull() ?: 0)
+                if (m != null && isOnce(m)) put("once", true)
+                if (kind == "image" && !m?.body.isNullOrBlank()) put("body", m?.body)
+                if (kind == "video") runCatching { JSONObject(m?.meta ?: "{}").optString("caption") }.getOrNull()?.takeIf { it.isNotBlank() }?.let { put("caption", it) }
+                if (kind == "file" || kind == "video") {
+                    val info = runCatching { JSONObject(m?.meta ?: "{}") }.getOrDefault(JSONObject())
+                    put("name", m?.body ?: f.name).put("size", f.length()).put("mime", info.optString("mime"))
+                    if (kind == "video") { put("thumb", info.optString("thumb")); put("dur", info.optLong("dur")) }
+                }
             })
         } catch (e: Exception) { app.db.setStatus(id, -1); bump() }
     }
@@ -326,6 +499,13 @@ class Repo(private val app: App) {
         try {
             val eph = app.db.getContact(peer)?.ephemeral ?: 0
             if (eph > 0) { payload.put("exp", eph); app.db.setExpires(id, System.currentTimeMillis() + eph * 1000) }
+            if (isGroup(peer)) {
+                val cs = sealForGroup(id, peer, payload) ?: throw IllegalStateException("not in group")
+                app.db.setRcpt(id, JSONObject().put("n", cs.length()).toString())
+                app.db.setWire(id, cs.toString())
+                app.relay.send(JSONObject().put("t", "gmsg").put("g", peer.removePrefix("g:")).put("id", id).put("cs", cs))
+                return
+            }
             val wire = seal(id, peer, payload) ?: throw IllegalStateException("unknown user")
             app.db.setWire(id, wire)
             app.relay.send(JSONObject().put("t", "msg").put("id", id).put("to", peer).put("c", wire))
@@ -335,17 +515,30 @@ class Repo(private val app: App) {
     /** fire-and-forget encrypted message that is not a chat bubble (statuses) */
     private suspend fun sendRaw(peer: String, payload: JSONObject) {
         val id = UUID.randomUUID().toString()
+        if (isGroup(peer)) {
+            val cs = try { sealForGroup(id, peer, payload) } catch (e: Exception) { null } ?: return
+            app.relay.send(JSONObject().put("t", "gmsg").put("g", peer.removePrefix("g:")).put("id", id).put("cs", cs))
+            return
+        }
         val wire = try { seal(id, peer, payload) } catch (e: Exception) { null } ?: return
         app.relay.send(JSONObject().put("t", "msg").put("id", id).put("to", peer).put("c", wire))
     }
 
     private fun resendPending() = scope.launch {
         for ((id, peer, wire) in app.db.pendingWire()) {
-            app.relay.send(JSONObject().put("t", "msg").put("id", id).put("to", peer).put("c", wire))
+            if (isGroup(peer)) runCatching {
+                app.relay.send(JSONObject().put("t", "gmsg").put("g", peer.removePrefix("g:")).put("id", id).put("cs", JSONObject(wire)))
+            } else app.relay.send(JSONObject().put("t", "msg").put("id", id).put("to", peer).put("c", wire))
         }
     }
 
     fun markRead(peer: String) = scope.launch {
+        if (isGroup(peer)) {
+            val map = app.db.markReadBySender(peer)
+            for ((u, ids) in map) app.relay.send(JSONObject().put("t", "read").put("to", u).put("ids", JSONArray(ids)))
+            if (map.isNotEmpty()) bump()
+            return@launch
+        }
         val ids = app.db.markRead(peer)
         if (ids.isNotEmpty()) {
             app.relay.send(JSONObject().put("t", "read").put("to", peer).put("ids", JSONArray(ids)))
@@ -368,14 +561,48 @@ class Repo(private val app: App) {
         publishStatus(st, f)
     }
 
+    /** video status (up to [Config.MAX_STATUS_VIDEO]); false when too big */
+    fun postVideoStatus(uri: Uri, caption: String): Boolean {
+        val info = Files.info(app, uri)
+        if (info.size > Config.MAX_STATUS_VIDEO) return false
+        scope.launch {
+            val id = UUID.randomUUID().toString()
+            val f = File(app.filesDir, "media/st_$id.mp4").apply { parentFile?.mkdirs() }
+            try { app.contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { i.copyTo(it) } } ?: return@launch } catch (_: Exception) { return@launch }
+            if (f.length() > Config.MAX_STATUS_VIDEO) { f.delete(); return@launch }
+            val st = JSONObject().put("id", id).put("kind", "video").put("body", caption).put("bg", 0)
+            Files.videoInfo(f)?.let { (thumb, dur) -> st.put("thumb", thumb).put("dur", dur) }
+            publishStatus(st, f)
+        }
+        return true
+    }
+
+    /** who sees my status: 0 all my contacts, 1 all except [Prefs.statusList], 2 only [Prefs.statusList] */
+    private fun statusAudience(): List<String> {
+        val list = app.prefs.statusList
+        return app.db.contacts().map { it.username }.filter {
+            when (app.prefs.statusMode) { 1 -> it !in list; 2 -> it in list; else -> true }
+        }
+    }
+
     private suspend fun publishStatus(st: JSONObject, file: File?) {
         val now = System.currentTimeMillis()
         st.put("ts", now)
+        val meta = if (st.has("dur")) JSONObject().put("dur", st.optLong("dur")).toString() else null
         app.db.insertStatus(Db.Status(st.getString("id"), me, st.getString("kind"), st.optString("body"), st.optLong("bg"),
-            file?.path, null, now, true), now + Config.STATUS_TTL_MS)
+            file?.path, meta, now, true), now + Config.STATUS_TTL_MS)
         bump()
         if (file != null) st.put("media", uploadMedia(file)) // one encrypted copy, key goes to each contact
-        for (c in app.db.contacts()) sendRaw(c.username, JSONObject().put("kind", "status").put("st", st))
+        for (u in statusAudience()) sendRaw(u, JSONObject().put("kind", "status").put("st", st))
+    }
+
+    /** reply to someone's status: a normal chat message quoting the status */
+    fun replyToStatus(s: Db.Status, text: String) {
+        val label = when (s.kind) { "image" -> "Status"; "video" -> "Status"; else -> "Status: " + s.body.take(80) }
+        val reply = JSONObject().put("id", s.id).put("from", s.owner).put("text", label).put("status", true)
+        val m = Db.Msg(UUID.randomUUID().toString(), s.owner, true, "text", text, null, null, System.currentTimeMillis(), 0, reply = reply.toString())
+        app.db.insertMsg(m); bump()
+        scope.launch { dispatch(m.id, s.owner, textPayload(text, reply, false)) }
     }
 
     fun deleteMyStatus(id: String) { app.db.deleteStatus(id); bump() }
@@ -393,16 +620,19 @@ class Repo(private val app: App) {
         when (o.optString("t")) {
             "hello" -> {
                 resendPending()
+                registerPush()
+                scope.launch { syncGroups() }
                 subscribe(app.db.contacts().map { it.username })
                 scope.launch { refreshMe() }
             }
             "sent" -> { app.db.advance(o.getString("id"), 1); app.db.setWire(o.getString("id"), null); bump() }
-            "delivered" -> { app.db.advance(o.getString("id"), 2); bump() }
+            "delivered" -> { receipt(o.getString("id"), o.optString("by"), 2); bump() }
             "read" -> {
                 val ids = o.optJSONArray("ids") ?: return
-                for (i in 0 until ids.length()) app.db.advance(ids.getString(i), 3)
+                for (i in 0 until ids.length()) receipt(ids.getString(i), o.optString("by"), 3)
                 bump()
             }
+            "group" -> scope.launch { syncGroup(o.optString("id")) }
             "msg" -> scope.launch { incoming(o) }
             "sig" -> scope.launch { incomingSignal(o) }
             "sig-offline" -> com.shamar.safechat.call.CallManager.onPeerOffline(app, o.optString("to"))
@@ -439,20 +669,47 @@ class Repo(private val app: App) {
             val j = JSONObject(String(inner))
             if (j.optString("from") != from || j.optString("to") != me || j.optString("id") != id) { ack(id); return }
             val ts = o.optLong("ts", System.currentTimeMillis())
+            // group messages: the group id is inside the signed part too, so the server can't move messages between chats
+            val g = o.optString("g")
+            if (j.optString("g") != g) { ack(id); return }
+            val grp = if (g.isNotEmpty()) groupFor(g, from) ?: run { ack(id); return } else null
+            val chat = grp?.peer ?: from
+            val title = grp?.name ?: c.name
+            val snd = if (grp != null) from else null
+            fun body(t: String) = if (grp != null) "${c.name}: $t" else t
+            fun ins(m: Db.Msg) = app.db.insertMsg(m.copy(peer = chat, sender = snd))
+            fun mine(t: Db.Msg) = t.peer == chat && (grp == null || t.sender == from)
+            val kind = j.optString("kind")
+            if (grp != null && kind in setOf("status", "stseen", "missedcall")) { ack(id); return }
             typing.update { it - from }
-            when (j.optString("kind")) {
+            when (kind) {
+                "gsys" -> if (grp != null) {
+                    sysMsg(chat, gsysText(from, j))
+                    syncGroup(g)
+                }
                 "text" -> {
-                    app.db.insertMsg(Db.Msg(id, from, false, "text", j.getString("body"), null, null, ts, 10,
-                        reply = j.optJSONObject("reply")?.toString(), fwd = j.optBoolean("fwd")))
-                    notify(from, c.name, j.getString("body"))
+                    val pv = j.optJSONObject("preview")?.let { LinkPreview.clean(it) }
+                    ins(Db.Msg(id, from, false, "text", j.getString("body"), null, null, ts, 10,
+                        reply = j.optJSONObject("reply")?.toString(), fwd = j.optBoolean("fwd"), preview = pv?.toString()))
+                    notify(chat, title, body(j.getString("body")))
+                }
+                "edit" -> {
+                    val t = app.db.getMsg(j.optString("target"))
+                    val body = j.optString("body").take(65_000)
+                    if (t != null && mine(t) && !t.out && t.kind == "text" && body.isNotBlank()) app.db.edit(t.id, body)
+                }
+                "pin" -> {
+                    val target = j.optString("target")
+                    if (target.isEmpty()) { app.db.setPinnedMsg(chat, null); sysMsg(chat, "${c.name} unpinned a message") }
+                    else if (app.db.getMsg(target)?.peer == chat) { app.db.setPinnedMsg(chat, target); sysMsg(chat, "${c.name} pinned a message") }
                 }
                 "react" -> {
                     val t = app.db.getMsg(j.optString("target"))
-                    if (t != null && t.peer == from) app.db.setReaction(t.id, from, j.optString("emoji"))
+                    if (t != null && t.peer == chat) app.db.setReaction(t.id, from, j.optString("emoji"))
                 }
                 "delete" -> {
                     val t = app.db.getMsg(j.optString("target"))
-                    if (t != null && t.peer == from && !t.out) app.db.markDeleted(t.id)
+                    if (t != null && mine(t) && !t.out) app.db.markDeleted(t.id)
                 }
                 "stseen" -> {
                     val st = app.db.getStatus(j.optString("id"))
@@ -460,29 +717,73 @@ class Repo(private val app: App) {
                 }
                 "timer" -> {
                     val sec = j.optLong("sec")
-                    app.db.setFlag(from, "ephemeral", sec)
-                    sysMsg(from, timerText(c.name, sec))
+                    app.db.setFlag(chat, "ephemeral", sec)
+                    sysMsg(chat, timerText(c.name, sec))
                 }
                 "voice" -> {
-                    app.db.insertMsg(Db.Msg(id, from, false, "voice", j.optLong("dur").toString(), null, j.getJSONObject("media").toString(), ts, 10, fwd = j.optBoolean("fwd")))
+                    ins(Db.Msg(id, from, false, "voice", j.optLong("dur").toString(), null, j.getJSONObject("media").toString(), ts, 10, fwd = j.optBoolean("fwd")))
                     fetchMedia(id)
-                    notify(from, c.name, "🎤 Voice message")
+                    notify(chat, title, body("Voice message"))
+                }
+                "file", "video" -> {
+                    val k = j.optString("kind")
+                    val name = j.optString("name").take(120).replace(Regex("[\\\\/\\u0000-\\u001f]"), "_").ifBlank { "file" }
+                    val meta = j.getJSONObject("media").put("name", name).put("size", j.optLong("size")).put("mime", j.optString("mime").take(100))
+                    if (k == "video") meta.put("thumb", if (j.optBoolean("once")) "" else j.optString("thumb").take(60_000)).put("dur", j.optLong("dur"))
+                        .put("caption", j.optString("caption").take(4000))
+                    if (j.optBoolean("once")) meta.put("once", true)
+                    ins(Db.Msg(id, from, false, k, name, null, meta.toString(), ts, 10, fwd = j.optBoolean("fwd")))
+                    if (k == "file" && j.optLong("size") in 1..(512 * 1024)) fetchMedia(id) // small files come down at once
+                    notify(chat, title, body(if (k == "video") "Video" else name))
                 }
                 "missedcall" -> app.db.insertCall(Db.Call(id, from, false, j.optBoolean("video"), ts, 0, "missed"))
                 "image" -> {
-                    app.db.insertMsg(Db.Msg(id, from, false, "image", "", null, j.getJSONObject("media").toString(), ts, 10, fwd = j.optBoolean("fwd")))
+                    val once = j.optBoolean("once")
+                    val meta = j.getJSONObject("media").apply { if (once) put("once", true) }
+                    val cap = if (once) "" else j.optString("body").take(4000)
+                    ins(Db.Msg(id, from, false, "image", cap, null, meta.toString(), ts, 10, fwd = j.optBoolean("fwd")))
                     fetchMedia(id)
-                    notify(from, c.name, "📷 Photo")
+                    notify(chat, title, body(cap.ifBlank { "Photo" }))
+                }
+                "location" -> {
+                    val meta = JSONObject().put("lat", j.optDouble("lat")).put("lng", j.optDouble("lng"))
+                        .put("live", j.optBoolean("live")).put("until", j.optLong("until").coerceAtMost(ts + 9 * 3600_000L))
+                    ins(Db.Msg(id, from, false, "location", "", null, meta.toString(), ts, 10))
+                    notify(chat, title, body(if (j.optBoolean("live")) "Live location" else "Location"))
+                }
+                "liveloc" -> {
+                    val t = app.db.getMsg(j.optString("target"))
+                    if (t != null && mine(t) && !t.out && t.kind == "location") {
+                        val meta = runCatching { JSONObject(t.meta ?: "{}") }.getOrDefault(JSONObject())
+                        if (j.optBoolean("stop")) meta.put("until", ts) else meta.put("lat", j.optDouble("lat")).put("lng", j.optDouble("lng")).put("at", ts)
+                        app.db.setMeta(t.id, meta.toString())
+                    }
+                }
+                "contact" -> {
+                    val u = j.optString("username").take(40); val n = j.optString("name").take(80).ifBlank { u }
+                    if (u.isNotBlank()) {
+                        ins(Db.Msg(id, from, false, "contact", n, null, JSONObject().put("username", u).put("name", n).toString(), ts, 10))
+                        notify(chat, title, body("Contact: $n"))
+                    }
+                }
+                "opened" -> {
+                    val t = app.db.getMsg(j.optString("target"))
+                    if (t != null && t.peer == chat && t.out && isOnce(t)) {
+                        t.media?.let { File(it).delete() }
+                        app.db.clearMedia(t.id)
+                        app.db.setMeta(t.id, runCatching { JSONObject(t.meta ?: "{}") }.getOrDefault(JSONObject()).put("opened", true).toString())
+                    }
                 }
                 "status" -> {
                     val st = j.getJSONObject("st")
                     val sts = st.optLong("ts", ts).coerceAtMost(System.currentTimeMillis())
+                    val smeta = st.optJSONObject("media")?.apply { if (st.has("dur")) put("dur", st.optLong("dur")) }
                     app.db.insertStatus(Db.Status(st.getString("id"), from, st.optString("kind"), st.optString("body"), st.optLong("bg"),
-                        null, st.optJSONObject("media")?.toString(), sts, false), sts + Config.STATUS_TTL_MS)
+                        null, smeta?.toString(), sts, false), sts + Config.STATUS_TTL_MS)
                     if (st.has("media")) fetchStatusMedia(st.getString("id"))
                 }
             }
-            if (j.has("exp") && j.optString("kind") in setOf("text", "image", "voice")) app.db.setExpires(id, ts + j.optLong("exp") * 1000)
+            if (j.has("exp") && j.optString("kind") in setOf("text", "image", "voice", "file", "video", "location", "contact")) app.db.setExpires(id, ts + j.optLong("exp") * 1000)
             ack(id); bump()
         } catch (e: GeneralSecurityException) {
             ack(id) // not decryptable for us (old key) -> drop
@@ -491,8 +792,163 @@ class Repo(private val app: App) {
         }
     }
 
+    // ================= groups =================
+
+    fun isGroup(peer: String) = peer.startsWith("g:")
+
+    /** one sealed copy per member: {user: cipher} */
+    private suspend fun sealForGroup(id: String, peer: String, payload: JSONObject): JSONObject? {
+        val g = app.db.getGroup(peer.removePrefix("g:")) ?: return null
+        if (g.left || me !in g.members) return null
+        val cs = JSONObject()
+        for (u in g.members) {
+            if (u == me) continue
+            val p = JSONObject(payload.toString()).put("g", g.id)
+            runCatching { seal(id, u, p) }.getOrNull()?.let { cs.put(u, it) }
+        }
+        return cs
+    }
+
+    /** group receipts: delivered / read once every member got / read it */
+    @Synchronized private fun receipt(id: String, by: String, level: Int) {
+        val m = app.db.getMsg(id) ?: return
+        if (!isGroup(m.peer) || !m.out) { app.db.advance(id, level); return }
+        val r = runCatching { JSONObject(m.rcpt ?: "{}") }.getOrDefault(JSONObject())
+        if (by.isNotEmpty() && r.optInt(by) < level) r.put(by, level)
+        app.db.setRcpt(id, r.toString())
+        val n = r.optInt("n").coerceAtLeast(1)
+        val got = r.keys().asSequence().filter { it != "n" }.map { r.optInt(it) }.toList()
+        if (got.count { it >= 2 } >= n) app.db.advance(id, 2)
+        if (got.count { it >= 3 } >= n) app.db.advance(id, 3)
+    }
+
+    private fun gname(u: String) = if (u == me) "You" else app.db.getContact(u)?.name ?: u
+
+    private fun gsysText(from: String, j: JSONObject): String {
+        val users = j.optJSONArray("users")?.let { a -> (0 until a.length()).map { gname(a.getString(it)) } }.orEmpty().joinToString(", ")
+        val who = gname(from)
+        return when (j.optString("type")) {
+            "create" -> "$who created group \"${j.optString("name")}\""
+            "add" -> "$who added $users"
+            "remove" -> "$who removed $users"
+            "leave" -> "$who left"
+            "join" -> "$who joined using the group link"
+            "name" -> "$who changed the group name to \"${j.optString("name")}\""
+            "admin" -> "$who made $users ${if (j.optBoolean("on")) "an admin" else "no longer an admin"}"
+            else -> "$who changed the group"
+        }
+    }
+
+    private suspend fun groupFor(g: String, from: String): Db.Group? {
+        var grp = app.db.getGroup(g)
+        if (grp == null || from !in grp.members) { syncGroup(g); grp = app.db.getGroup(g) }
+        return grp?.takeIf { from in it.members }
+    }
+
+    private fun groupFromJson(j: JSONObject): Db.Group {
+        fun arr(k: String) = j.optJSONArray(k)?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
+        return Db.Group(j.getString("id"), j.optString("name"), j.optString("desc"), j.optString("owner"), arr("admins"), arr("members"),
+            j.optString("invite"), j.optLong("v"))
+    }
+
+    private suspend fun saveGroup(g: Db.Group) {
+        val old = app.db.getGroup(g.id)
+        app.db.upsertGroup(g)
+        if (old == null || old.left) {
+            if (app.db.messages(g.peer).isEmpty()) sysMsg(g.peer, if (g.owner == me) "You created group \"${g.name}\"" else "You joined \"${g.name}\"")
+            else if (old?.left == true) sysMsg(g.peer, "You joined \"${g.name}\"")
+        }
+        for (u in g.members) if (u != me && app.db.getContact(u) == null) contact(u)
+        bump()
+    }
+
+    private fun markLeft(id: String) {
+        val old = app.db.getGroup(id) ?: return
+        if (old.left) return
+        app.db.upsertGroup(old.copy(left = true, members = old.members - me))
+        sysMsg(old.peer, "You're no longer a participant")
+        bump()
+    }
+
+    suspend fun syncGroups() {
+        val list = try { app.api.groups().getJSONArray("groups") } catch (e: Exception) { return }
+        val seen = mutableSetOf<String>()
+        for (i in 0 until list.length()) { val g = groupFromJson(list.getJSONObject(i)); seen += g.id; saveGroup(g) }
+        for (g in app.db.groups()) if (g.id !in seen && !g.left) markLeft(g.id)
+    }
+
+    suspend fun syncGroup(id: String) {
+        if (id.isEmpty()) return
+        val j = try { app.api.group(id) } catch (e: Exception) { return }
+        if (j == null) markLeft(id) else saveGroup(groupFromJson(j))
+    }
+
+    private suspend fun gsys(peer: String, type: String, users: List<String> = emptyList(), extra: JSONObject.() -> Unit = {}) {
+        val p = JSONObject().put("kind", "gsys").put("type", type).put("users", JSONArray(users)).apply(extra)
+        sysMsg(peer, gsysText(me, p)); bump()
+        sendRaw(peer, p)
+    }
+
+    suspend fun createGroup(name: String, members: List<String>): String {
+        val g = groupFromJson(app.api.createGroup(name, members))
+        saveGroup(g)
+        gsys(g.peer, "create") { put("name", g.name) }
+        return g.peer
+    }
+
+    suspend fun renameGroup(peer: String, name: String) {
+        val g = groupFromJson(app.api.editGroup(peer.removePrefix("g:"), name = name)); saveGroup(g)
+        gsys(peer, "name") { put("name", name) }
+    }
+
+    suspend fun addToGroup(peer: String, users: List<String>) {
+        val j = app.api.groupAdd(peer.removePrefix("g:"), users)
+        saveGroup(groupFromJson(j))
+        val added = j.optJSONArray("added")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
+        if (added.isNotEmpty()) gsys(peer, "add", added)
+    }
+
+    suspend fun removeFromGroup(peer: String, user: String) {
+        gsys(peer, "remove", listOf(user))
+        saveGroup(groupFromJson(app.api.groupRemove(peer.removePrefix("g:"), user)))
+    }
+
+    suspend fun setGroupAdmin(peer: String, user: String, on: Boolean) {
+        saveGroup(groupFromJson(app.api.groupAdmin(peer.removePrefix("g:"), user, on)))
+        gsys(peer, "admin", listOf(user)) { put("on", on) }
+    }
+
+    suspend fun leaveGroup(peer: String) {
+        gsys(peer, "leave")
+        app.api.groupLeave(peer.removePrefix("g:"))
+        markLeft(peer.removePrefix("g:"))
+    }
+
+    suspend fun resetGroupInvite(peer: String) { saveGroup(groupFromJson(app.api.groupInviteReset(peer.removePrefix("g:")))) }
+
+    fun groupLink(g: Db.Group) = Config.SERVERS.first() + "/g/" + g.invite
+
+    /** code from a group link or the code itself */
+    fun groupCode(link: String) = link.trim().substringAfterLast("/g/").substringAfterLast("/").substringBefore("?").trim()
+
+    suspend fun joinGroup(code: String): String {
+        val g = groupFromJson(app.api.groupJoin(code))
+        saveGroup(g)
+        gsys(g.peer, "join")
+        return g.peer
+    }
+
+    /** encrypted call signal to one member of a group call */
+    suspend fun sendGroupSignal(peer: String, to: String, payload: JSONObject): Boolean {
+        val gid = peer.removePrefix("g:")
+        val wire = try { seal(UUID.randomUUID().toString(), to, payload.put("kind", "call").put("g", gid)) } catch (e: Exception) { null } ?: return false
+        return app.relay.send(JSONObject().put("t", "gsig").put("g", gid).put("to", to).put("c", wire))
+    }
+
     private fun notify(from: String, name: String, text: String) {
-        if (app.openChat != from && app.db.getContact(from)?.muted != true) app.notifier.message(from, name, text)
+        val c = app.db.getContact(from)
+        if (app.openChat == from || c?.muted == true) return
+        if (c?.locked == true) app.notifier.message(from, "SafeChat", "New message") else app.notifier.message(from, name, text)
     }
 
     private suspend fun downloadDecrypt(meta: JSONObject, dest: File): File {
@@ -504,15 +960,21 @@ class Repo(private val app: App) {
     /** download + decrypt a chat photo (also called by the UI for photos that failed earlier) */
     fun fetchMedia(id: String) {
         if (!downloading.add(id)) return
+        busy.update { it + id }
         scope.launch {
             try {
                 val m = app.db.getMsg(id) ?: return@launch
                 if (m.media != null || m.meta == null) return@launch
-                val ext = if (m.kind == "voice") "m4a" else "jpg"
-                val f = downloadDecrypt(JSONObject(m.meta), File(app.filesDir, "media/$id.$ext"))
+                val meta = JSONObject(m.meta)
+                val ext = when (m.kind) {
+                    "voice" -> "m4a"
+                    "file", "video" -> Files.ext(meta.optString("name"), meta.optString("mime"))
+                    else -> "jpg"
+                }
+                val f = downloadDecrypt(meta, File(app.filesDir, "media/$id.$ext"))
                 app.db.setMedia(id, f.path); bump()
             } catch (_: Exception) {
-            } finally { downloading.remove(id) }
+            } finally { downloading.remove(id); busy.update { it - id } }
         }
     }
 
@@ -522,7 +984,7 @@ class Repo(private val app: App) {
             try {
                 val s = app.db.statuses().firstOrNull { it.id == id } ?: return@launch
                 if (s.media != null || s.meta == null) return@launch
-                val f = downloadDecrypt(JSONObject(s.meta), File(app.filesDir, "media/st_$id.jpg"))
+                val f = downloadDecrypt(JSONObject(s.meta), File(app.filesDir, "media/st_$id." + if (s.kind == "video") "mp4" else "jpg"))
                 app.db.setStatusMedia(id, f.path); bump()
             } catch (_: Exception) {
             } finally { downloading.remove("st$id") }
@@ -532,7 +994,7 @@ class Repo(private val app: App) {
 
 object Images {
     /** decode, fix rotation, scale to [max] px, JPEG 80 */
-    fun compress(ctx: Context, uri: Uri, max: Int = 1600): ByteArray? = try {
+    fun compress(ctx: Context, uri: Uri, max: Int = 1600, quality: Int = 80): ByteArray? = try {
         val cr = ctx.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
@@ -554,6 +1016,6 @@ object Images {
             val mx = Matrix().apply { postScale(scale, scale); postRotate(rot) }
             bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, mx, true)
         }
-        ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray()
+        ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, quality, it) }.toByteArray()
     } catch (e: Exception) { null }
 }

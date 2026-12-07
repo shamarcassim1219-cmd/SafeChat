@@ -20,6 +20,14 @@ const TURN_URLS = (process.env.TURN_URLS || '').split(',').map((s) => s.trim()).
 // or Cloudflare Realtime TURN (free 1,000 GB/month, works on port 443 over TLS: best for blocked networks)
 const CF_TURN_KEY_ID = process.env.CF_TURN_KEY_ID || '';
 const CF_TURN_API_TOKEN = process.env.CF_TURN_API_TOKEN || '';
+// Push (Firebase Cloud Messaging HTTP v1) — wakes the app when it is closed. Free.
+const FCM_SA = (() => {
+  try {
+    const file = process.env.FCM_SERVICE_ACCOUNT || path.join(DATA, 'firebase.json'); // drop the key file into DATA_DIR
+    const raw = process.env.FCM_SERVICE_ACCOUNT_JSON || (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '');
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) { console.log('[push] bad service account:', e.message); return null; }
+})();
 const STUN_URLS = (process.env.STUN_URLS || 'stun:stun.l.google.com:19302').split(',').map((s) => s.trim()).filter(Boolean);
 const MAX_MEDIA = 25 * 1024 * 1024;
 const MAX_AVATAR = 2 * 1024 * 1024;
@@ -51,6 +59,25 @@ function unindexUser(r) {
   tokenIndex.delete(r.tokenHash); emailIndex.delete(r.email); googleIndex.delete(r.googleSub); inviteIndex.delete(r.inviteCode);
 }
 for (const [u, r] of Object.entries(users)) indexUser(u, r);
+
+// groups (membership lives here; messages stay end-to-end encrypted, the sender encrypts one copy per member)
+const GROUPS_FILE = path.join(DATA, 'groups.json');
+let groups = {};
+try { groups = JSON.parse(fs.readFileSync(GROUPS_FILE, 'utf8')); } catch (_) {}
+let gTimer = null;
+function saveGroups() {
+  if (gTimer) return;
+  gTimer = setTimeout(() => { gTimer = null; const t = GROUPS_FILE + '.tmp'; fs.writeFileSync(t, JSON.stringify(groups)); fs.renameSync(t, GROUPS_FILE); }, 300);
+}
+const userGroups = new Map(); const gInviteIndex = new Map();
+function indexGroup(g) {
+  for (const u of g.members) { if (!userGroups.has(u)) userGroups.set(u, new Set()); userGroups.get(u).add(g.id); }
+  if (g.invite) gInviteIndex.set(g.invite, g.id);
+}
+function reindexGroups() { userGroups.clear(); gInviteIndex.clear(); for (const g of Object.values(groups)) indexGroup(g); }
+reindexGroups();
+const sharesGroup = (a, b) => { const s = userGroups.get(a); if (!s) return false; for (const id of s) if (groups[id] && groups[id].members.includes(b)) return true; return false; };
+const MAX_GROUP = 256;
 
 // offline queues
 const queues = new Map(); const dirtyQueues = new Set();
@@ -117,7 +144,7 @@ function canSee(viewer, target) {
   if (!t) return false;
   if (viewer === target) return true;
   if (t.blocked && t.blocked.includes(viewer)) return false;
-  return !t.private || (t.allow || []).includes(viewer);
+  return !t.private || (t.allow || []).includes(viewer) || sharesGroup(viewer, target);
 }
 function allow(owner, other) {
   const r = users[owner]; if (!r) return;
@@ -183,6 +210,49 @@ async function cloudflareIce() {
   return list.filter((x) => x && x.urls).map((x) => ({ ...x, urls: Array.isArray(x.urls) ? x.urls : [x.urls] }));
 }
 
+let fcmTok = { v: '', exp: 0 };
+async function fcmAccess() {
+  if (fcmTok.v && Date.now() < fcmTok.exp) return fcmTok.v;
+  const now = Math.floor(Date.now() / 1000);
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const head = b64({ alg: 'RS256', typ: 'JWT' });
+  const claims = b64({ iss: FCM_SA.client_email, scope: 'https://www.googleapis.com/auth/firebase.messaging', aud: FCM_SA.token_uri || 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 });
+  const sig = crypto.createSign('RSA-SHA256').update(head + '.' + claims).sign(FCM_SA.private_key).toString('base64url');
+  const r = await fetch(FCM_SA.token_uri || 'https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: 'grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=' + head + '.' + claims + '.' + sig,
+  });
+  const j = await r.json();
+  if (!j.access_token) throw new Error('token: ' + JSON.stringify(j).slice(0, 200));
+  fcmTok = { v: j.access_token, exp: Date.now() + (j.expires_in - 120) * 1000 };
+  return fcmTok.v;
+}
+const lastPush = new Map();
+function pushWake(user, kind) {
+  const r = users[user];
+  if (!r || !r.fcm) return false;
+  if (!FCM_SA) { console.log('[push] ' + kind + ' -> ' + user); return true; }   // logged only (tests / not configured)
+  const key = user + ':' + kind, now = Date.now();
+  if (kind === 'msg' && now - (lastPush.get(key) || 0) < 10e3) return true;
+  lastPush.set(key, now);
+  (async () => {
+    try {
+      const at = await fcmAccess();
+      const res = await fetch('https://fcm.googleapis.com/v1/projects/' + FCM_SA.project_id + '/messages:send', {
+        method: 'POST', headers: { authorization: 'Bearer ' + at, 'content-type': 'application/json' },
+        body: JSON.stringify({ message: { token: r.fcm, data: { t: 'wake', k: kind }, android: { priority: 'HIGH', ttl: kind === 'call' ? '30s' : '86400s' } } }),
+      });
+      if (res.status === 404 || res.status === 400) {
+        const t = await res.text();
+        if (/UNREGISTERED|INVALID_ARGUMENT/.test(t) && users[user]) { delete users[user].fcm; saveUsers(); }
+      }
+    } catch (e) { console.log('[push] error', e.message); }
+  })();
+  return true;
+}
+// call signals waiting for a woken-up device (30s)
+const pendingSig = new Map(); // user -> [{env, exp}]
+
 const resetCodes = new Map(); // email -> {hash, exp, tries}
 const signupCodes = new Map(); // email -> {hash, exp, tries}
 async function sendMail(to, subject, text) {
@@ -210,11 +280,39 @@ function deleteAccount(u) {
   unindexUser(r); delete users[u];
   queues.set(u, []); dirtyQueues.add(u);
   try { fs.unlinkSync(path.join(DATA, 'avatars', u + '.jpg')); } catch (_) {}
+  for (const g of Object.values(groups)) if (g.members.includes(u)) leaveGroup(g, u);
   for (const o of Object.values(users)) {
     if (o.allow) o.allow = o.allow.filter((x) => x !== u);
     if (o.blocked) o.blocked = o.blocked.filter((x) => x !== u);
   }
   saveUsers(true);
+}
+
+function groupView(g) {
+  return { id: g.id, name: g.name, desc: g.desc || '', owner: g.owner, admins: g.admins, members: g.members, avatarV: g.avatarV || 0,
+    invite: g.invite, created: g.created, v: g.v };
+}
+/** tell every (and every former) member's phones to re-sync this group */
+function pokeGroup(g, extra = []) {
+  for (const u of new Set([...g.members, ...extra])) deliver(u, { t: 'group', id: g.id });
+}
+function leaveGroup(g, u) {
+  g.members = g.members.filter((x) => x !== u); g.admins = g.admins.filter((x) => x !== u);
+  if (!g.members.length) { delete groups[g.id]; reindexGroups(); saveGroups(); return; }
+  if (!g.admins.length) g.admins = [g.members[0]];
+  if (g.owner === u) g.owner = g.admins[0];
+  g.v = (g.v || 0) + 1; reindexGroups(); saveGroups();
+  pokeGroup(g, [u]);
+}
+function needGroup(id, me, admin) {
+  const g = groups[id];
+  if (!g || !g.members.includes(me)) throw new HttpError(404, 'Group not found');
+  if (admin && !g.admins.includes(me)) throw new HttpError(403, 'Only admins can do that');
+  return g;
+}
+/** people I may add: they exist, haven't blocked me, and I can see them */
+function addable(me, list) {
+  return [...new Set(list.map(String))].filter((u) => users[u] && u !== me && canSee(me, u));
 }
 
 // ---------------- HTTP API ----------------
@@ -227,6 +325,10 @@ const server = http.createServer(async (req, res) => {
     if (p === '/health') return send(res, 200, { ok: true });
 
     // invite landing page (link opens the app)
+    if ((m = p.match(/^\/g\/([A-Za-z0-9_-]{6,20})$/))) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(`<!doctype html><meta name=viewport content="width=device-width"><title>SafeChat group</title><body style="font-family:sans-serif;text-align:center;padding:40px"><h2>SafeChat</h2><p>Open this group invite in the SafeChat app.</p><a href="safechat://group/${m[1]}" style="display:inline-block;padding:14px 24px;background:#000;color:#fff;border-radius:24px;text-decoration:none">Join group</a></body>`);
+    }
     if ((m = p.match(/^\/i\/([A-Za-z0-9_-]{6,20})$/))) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(`<!doctype html><meta name=viewport content="width=device-width"><title>SafeChat invite</title><body style="font-family:sans-serif;text-align:center;padding:40px"><h2>SafeChat</h2><p>Open this invite in the SafeChat app.</p><a href="safechat://invite/${m[1]}" style="display:inline-block;padding:14px 24px;background:#00A884;color:#fff;border-radius:24px;text-decoration:none">Open in SafeChat</a><p style="color:#666">Invite code: <b>${m[1]}</b></p></body>`);
@@ -333,6 +435,15 @@ const server = http.createServer(async (req, res) => {
 
     if (p === '/api/me' && req.method === 'GET') return send(res, 200, myProfile(me));
 
+    if (p === '/api/push' && req.method === 'POST') {
+      const b = await readJson(req, 4096), tok = String(b.token || '');
+      if (tok && tok.length > 4000) throw new HttpError(400, 'bad token');
+      for (const [u, r] of Object.entries(users)) if (u !== me && tok && r.fcm === tok) delete r.fcm;
+      if (tok) users[me].fcm = tok; else delete users[me].fcm;
+      saveUsers();
+      return send(res, 200, { ok: true, push: !!FCM_SA });
+    }
+
     if (p === '/api/turn' && req.method === 'GET') {
       if (CF_TURN_KEY_ID && CF_TURN_API_TOKEN) {
         try { return send(res, 200, { iceServers: await cloudflareIce() }); } catch (e) { console.error('cloudflare turn', e.message); }
@@ -382,6 +493,77 @@ const server = http.createServer(async (req, res) => {
       if (limited('look:' + me, 120, 600e3)) throw new HttpError(429, 'Too many requests');
       if (!canSee(me, m[1])) throw new HttpError(404, 'not found');
       return send(res, 200, publicProfile(m[1], me));
+    }
+
+    // ---------- groups ----------
+    if (p === '/api/groups' && req.method === 'GET') {
+      return send(res, 200, { groups: [...(userGroups.get(me) || [])].map((id) => groups[id]).filter(Boolean).map(groupView) });
+    }
+    if (p === '/api/groups' && req.method === 'POST') {
+      if (limited('gnew:' + me, 30, 3600e3)) throw new HttpError(429, 'Too many requests');
+      const b = await readJson(req, 16 * 1024);
+      const name = String(b.name || '').trim().slice(0, 60);
+      if (!name) throw new HttpError(400, 'Group name needed');
+      const members = [me, ...addable(me, Array.isArray(b.members) ? b.members.slice(0, MAX_GROUP) : [])];
+      const id = crypto.randomBytes(9).toString('base64url');
+      const g = groups[id] = { id, name, desc: '', owner: me, admins: [me], members, invite: newInvite(), created: Date.now(), v: 1 };
+      indexGroup(g); saveGroups();
+      for (const u of members) if (u !== me) { allow(u, me); }
+      pokeGroup(g);
+      return send(res, 200, groupView(g));
+    }
+    if ((m = p.match(/^\/api\/groups\/join\/([A-Za-z0-9_-]{6,20})$/))) {
+      const id = gInviteIndex.get(m[1]), g = id && groups[id];
+      if (!g) throw new HttpError(404, 'This group link is not valid any more');
+      if (req.method === 'GET') return send(res, 200, { id: g.id, name: g.name, count: g.members.length, member: g.members.includes(me) });
+      if (req.method === 'POST') {
+        if (!g.members.includes(me)) {
+          if (g.members.length >= MAX_GROUP) throw new HttpError(400, 'This group is full');
+          g.members.push(me); g.v++; indexGroup(g); saveGroups(); pokeGroup(g);
+        }
+        return send(res, 200, groupView(g));
+      }
+    }
+    if ((m = p.match(/^\/api\/groups\/([A-Za-z0-9_-]{12})(?:\/([a-z]+))?$/))) {
+      const id = m[1], act = m[2] || '';
+      if (req.method === 'GET' && !act) return send(res, 200, groupView(needGroup(id, me)));
+      if (req.method !== 'POST') throw new HttpError(405, 'method');
+      const b = await readJson(req, 16 * 1024);
+      if (act === 'leave') { leaveGroup(needGroup(id, me), me); return send(res, 200, { ok: true }); }
+      if (act === '') {
+        const g = needGroup(id, me, true);
+        if (typeof b.name === 'string' && b.name.trim()) g.name = b.name.trim().slice(0, 60);
+        if (typeof b.desc === 'string') g.desc = b.desc.slice(0, 500);
+        g.v++; saveGroups(); pokeGroup(g);
+        return send(res, 200, groupView(g));
+      }
+      const g = needGroup(id, me, true);
+      if (act === 'add') {
+        const add = addable(me, Array.isArray(b.users) ? b.users.slice(0, MAX_GROUP) : []).filter((u) => !g.members.includes(u));
+        if (g.members.length + add.length > MAX_GROUP) throw new HttpError(400, 'This group is full');
+        g.members.push(...add); g.v++; indexGroup(g); saveGroups(); pokeGroup(g);
+        return send(res, 200, { ...groupView(g), added: add });
+      }
+      if (act === 'remove') {
+        const u = String(b.user || '');
+        if (!g.members.includes(u) || u === me) throw new HttpError(400, 'Not in this group');
+        if (u === g.owner) throw new HttpError(403, "The group creator can't be removed");
+        leaveGroup(g, u);
+        return send(res, 200, groupView(g));
+      }
+      if (act === 'admin') {
+        const u = String(b.user || '');
+        if (!g.members.includes(u)) throw new HttpError(400, 'Not in this group');
+        g.admins = g.admins.filter((x) => x !== u); if (b.on) g.admins.push(u);
+        if (!g.admins.length) g.admins = [me];
+        g.v++; saveGroups(); pokeGroup(g);
+        return send(res, 200, groupView(g));
+      }
+      if (act === 'invite') {
+        gInviteIndex.delete(g.invite); g.invite = newInvite(); gInviteIndex.set(g.invite, g.id); g.v++; saveGroups();
+        return send(res, 200, groupView(g));
+      }
+      throw new HttpError(404, 'not found');
     }
 
     if (p === '/api/block' && req.method === 'POST') {
@@ -523,8 +705,40 @@ function handle(conn, o) {
       const q = getQueue(o.to);
       if (q.length >= QUEUE_MAX) return conn.sendJson({ t: 'err', id: o.id, error: 'recipient queue full' });
       q.push(env); dirtyQueues.add(o.to);
-      deliver(o.to, env);
+      if (!deliver(o.to, env)) pushWake(o.to, 'msg');
       return conn.sendJson({ t: 'sent', id: o.id, ts: env.ts });
+    }
+    case 'gmsg': {
+      // one encrypted copy per member: { g, id, cs: { user: cipher } }
+      const g = groups[o.g];
+      if (typeof o.id !== 'string' || o.id.length > 64 || !o.cs || typeof o.cs !== 'object') return conn.sendJson({ t: 'err', id: o.id, error: 'bad msg' });
+      if (!g || !g.members.includes(me)) return conn.sendJson({ t: 'err', id: o.id, error: 'not in this group' });
+      const ts = Date.now();
+      for (const [u, c] of Object.entries(o.cs).slice(0, MAX_GROUP)) {
+        if (u === me || typeof c !== 'string' || !g.members.includes(u)) continue;
+        const tr = users[u];
+        if (!tr || (tr.blocked && tr.blocked.includes(me))) continue;
+        const env = { t: 'msg', id: o.id, from: me, c, ts, g: g.id };
+        const q = getQueue(u);
+        if (q.length >= QUEUE_MAX) continue;
+        q.push(env); dirtyQueues.add(u);
+        if (!deliver(u, env)) pushWake(u, 'msg');
+      }
+      return conn.sendJson({ t: 'sent', id: o.id, ts, g: g.id });
+    }
+    case 'gsig': {
+      // group call signalling to one member of a shared group
+      const g = groups[o.g];
+      if (!g || !g.members.includes(me) || !g.members.includes(o.to) || typeof o.c !== 'string') return;
+      const tr = users[o.to]; if (!tr || (tr.blocked && tr.blocked.includes(me))) return;
+      const env = { t: 'sig', from: me, c: o.c, g: g.id };
+      if (!deliver(o.to, env)) {
+        const now = Date.now(), list = (pendingSig.get(o.to) || []).filter((x) => x.exp > now);
+        if (list.length < 200) list.push({ env, exp: now + 30e3 });
+        pendingSig.set(o.to, list);
+        pushWake(o.to, 'call');
+      }
+      return;
     }
     case 'ack': {
       const ids = new Set(Array.isArray(o.ids) ? o.ids.slice(0, 500) : []);
@@ -553,7 +767,13 @@ function handle(conn, o) {
     }
     case 'sig': {
       if (!canSee(me, o.to) || typeof o.c !== 'string') return;
-      if (!deliver(o.to, { t: 'sig', from: me, c: o.c })) conn.sendJson({ t: 'sig-offline', to: o.to });
+      const env = { t: 'sig', from: me, c: o.c };
+      if (deliver(o.to, env)) return;
+      if (!users[o.to] || !users[o.to].fcm || (users[o.to].blocked || []).includes(me)) return conn.sendJson({ t: 'sig-offline', to: o.to });
+      const now = Date.now(), list = (pendingSig.get(o.to) || []).filter((x) => x.exp > now);
+      if (list.length < 200) list.push({ env, exp: now + 30e3 });
+      pendingSig.set(o.to, list);
+      pushWake(o.to, 'call');
       return;
     }
   }
@@ -573,6 +793,8 @@ server.on('upgrade', (req, socket) => {
   clients.get(user).add(conn);
   conn.sendJson({ t: 'hello', user, ts: Date.now() });
   for (const env of getQueue(user)) conn.sendJson(env);
+  const ps = pendingSig.get(user);
+  if (ps) { pendingSig.delete(user); const now = Date.now(); for (const x of ps) if (x.exp > now) conn.sendJson(x.env); }
   if (!wasOnline) announcePresence(user);
 });
 
@@ -585,4 +807,4 @@ setInterval(() => {
 
 const shutdown = () => { flushQueues(); saveUsers(true); process.exit(0); };
 process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
-server.listen(PORT, () => console.log('SafeChat relay on :' + PORT));
+server.listen(PORT, () => console.log('SafeChat relay on :' + PORT + (FCM_SA ? ' (push on)' : '')));

@@ -50,7 +50,7 @@ class Notifier(private val ctx: Context) {
         nm.createNotificationChannel(NotificationChannel(CH_CONN, "Connection", NotificationManager.IMPORTANCE_MIN))
     }
 
-    private fun openIntent(peer: String?): PendingIntent {
+    fun openIntent(peer: String?): PendingIntent {
         val i = Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         if (peer != null) i.putExtra("peer", peer)
         return PendingIntent.getActivity(ctx, peer?.hashCode() ?: 0, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)

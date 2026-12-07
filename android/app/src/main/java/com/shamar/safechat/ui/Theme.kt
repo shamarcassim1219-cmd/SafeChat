@@ -31,6 +31,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,181 +51,233 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-/** iOS dark palette */
+/** Black & white palette; follows the phone's light / dark mode (like WhatsApp) */
 object C {
-    val Bg = Color(0xFF000000)
-    val Bar = Color(0xB3161618)      // translucent (glass)
-    val Surface = Color(0xFF1C1C1E)  // dialogs stay solid
-    val Cell = Color(0x1FFFFFFF)     // glass card fill
-    val Sep = Color(0xFF38383A)
-    val Accent = Color(0xFF30D158)
-    val Blue = Color(0xFF0A84FF)
-    val Text = Color(0xFFFFFFFF)
-    val Sub = Color(0xFF8E8E93)
-    val ChatBg = Color(0xFF0B0B0D)
-    val BubbleOut = Color(0xFF005C4B)
-    val BubbleIn = Color(0xFF262628)
-    val Read = Color(0xFF34B7F1)
-    val Danger = Color(0xFFFF453A)
-    val Yellow = Color(0xFFFFD60A)
+    var dark by androidx.compose.runtime.mutableStateOf(true)
+    private fun p(d: Long, l: Long) = Color(if (dark) d else l)
+
+    val Bg get() = p(0xFF000000, 0xFFFFFFFF)
+    val Bar get() = p(0xFF000000, 0xFFFFFFFF)
+    val Surface get() = p(0xFF1C1C1E, 0xFFFFFFFF)       // dialogs, sheets
+    val Menu get() = p(0xFF2C2C2E, 0xFFFFFFFF)          // popup menus
+    val Cell get() = p(0xFF1C1C1E, 0xFFF0F0F0)          // search pill, chips, cards
+    val Pill get() = p(0xFF2C2C2E, 0xFFE4E4E4)          // selected tab
+    val Sep get() = p(0xFF262628, 0xFFE8E8E8)
+    val Accent get() = p(0xFFFFFFFF, 0xFF000000)
+    val OnAccent get() = p(0xFF000000, 0xFFFFFFFF)
+    val Blue get() = Accent
+    val Tile get() = p(0xFF2C2C2E, 0xFFF0F0F0)
+    val Text get() = p(0xFFFFFFFF, 0xFF0B0B0B)
+    val Sub get() = p(0xFF8E8E93, 0xFF6B6B6F)
+    val ChatBg get() = p(0xFF000000, 0xFFF2F2F2)
+    val BubbleOut get() = p(0xFF2C2C2E, 0xFFDDDDDF)
+    val BubbleIn get() = p(0xFF161618, 0xFFFFFFFF)
+    val Read get() = Text
+    val Danger get() = p(0xFFFF453A, 0xFFE5262C)
+    val Missed get() = p(0xFFFF453A, 0xFFD3263C)
+    val Yellow get() = p(0xFFFFD60A, 0xFF8A6D00)
 }
 
-/** frosted-glass look: translucent fill + light edge */
-fun Modifier.glass(shape: androidx.compose.ui.graphics.Shape, fill: Float = 0.10f): Modifier = this
-    .clip(shape)
-    .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.White.copy(alpha = fill + 0.05f), Color.White.copy(alpha = fill))))
-    .border(0.6.dp, androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.05f))), shape)
+/** flat filled surface (kept the old name so every screen picks up the new look) */
+fun Modifier.glass(shape: androidx.compose.ui.graphics.Shape, @Suppress("UNUSED_PARAMETER") fill: Float = 0.10f): Modifier =
+    this.clip(shape).then(Modifier.drawBehind { drawRect(C.Cell) })
 
-/** black background with two soft coloured glows so the glass has something to show */
+/** see-through dark pill for buttons over photos / videos */
+fun Modifier.frost(shape: androidx.compose.ui.graphics.Shape): Modifier = this.clip(shape).background(Color.White.copy(alpha = 0.16f))
+
 @Composable
 fun GlassBackground(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Box(
-        modifier.fillMaxSize().background(C.Bg).drawBehind {
-            drawCircle(androidx.compose.ui.graphics.Brush.radialGradient(listOf(Color(0x3830D158), Color.Transparent),
-                center = androidx.compose.ui.geometry.Offset(size.width * 0.1f, size.height * 0.12f), radius = size.width * 0.9f),
-                radius = size.width * 0.9f, center = androidx.compose.ui.geometry.Offset(size.width * 0.1f, size.height * 0.12f))
-            drawCircle(androidx.compose.ui.graphics.Brush.radialGradient(listOf(Color(0x300A84FF), Color.Transparent),
-                center = androidx.compose.ui.geometry.Offset(size.width * 0.95f, size.height * 0.78f), radius = size.width),
-                radius = size.width, center = androidx.compose.ui.geometry.Offset(size.width * 0.95f, size.height * 0.78f))
-        },
-    ) { content() }
+    Box(modifier.fillMaxSize().background(C.Bg)) { content() }
 }
 
 @Composable
 fun SafeTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = C.Accent, onPrimary = Color.Black, background = C.Bg, surface = C.Surface,
-            onBackground = C.Text, onSurface = C.Text, surfaceVariant = C.Cell, onSurfaceVariant = C.Sub,
-            surfaceContainerHigh = C.Surface, secondaryContainer = C.Cell, error = C.Danger,
-        ),
-        content = content,
-    )
+    C.dark = androidx.compose.foundation.isSystemInDarkTheme()
+    // everything ~12% smaller than Android's default size
+    val d = androidx.compose.ui.platform.LocalDensity.current
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density * 0.88f, d.fontScale),
+    ) {
+        MaterialTheme(
+            colorScheme = if (C.dark) darkColorScheme(
+                primary = C.Accent, onPrimary = C.OnAccent, background = C.Bg, surface = C.Surface,
+                onBackground = C.Text, onSurface = C.Text, surfaceVariant = C.Cell, onSurfaceVariant = C.Sub,
+                surfaceContainerHigh = C.Surface, secondaryContainer = C.Cell, error = C.Danger,
+            ) else androidx.compose.material3.lightColorScheme(
+                primary = C.Accent, onPrimary = C.OnAccent, background = C.Bg, surface = C.Surface,
+                onBackground = C.Text, onSurface = C.Text, surfaceVariant = C.Cell, onSurfaceVariant = C.Sub,
+                surfaceContainerHigh = C.Surface, secondaryContainer = C.Cell, error = C.Danger,
+            ),
+            content = content,
+        )
+    }
 }
 
-private val avatarColors = listOf(0xFF5856D6, 0xFFFF2D55, 0xFF34C759, 0xFFFF9500, 0xFF5AC8FA, 0xFFAF52DE, 0xFFFF3B30, 0xFF0A84FF)
-
 @Composable
-fun Avatar(name: String, size: Dp = 52.dp, image: String? = null) {
-    val color = Color(avatarColors[(name.hashCode() and 0x7fffffff) % avatarColors.size])
-    Box(Modifier.size(size).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
+fun Avatar(name: String, size: Dp = 52.dp, image: String? = null, group: Boolean = false) {
+    Box(Modifier.size(size).clip(CircleShape).background(if (C.dark) Color(0xFF3A3A3C) else Color(0xFFDCDCDE)), contentAlignment = Alignment.Center) {
         if (image != null) {
             coil.compose.AsyncImage(
                 model = java.io.File(image), contentDescription = null,
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.size(size),
             )
         } else {
-            Text(name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = (size.value * 0.4f).sp)
+            Icon(if (group) androidx.compose.material.icons.Icons.Default.Groups else Icons.Default.Person, null, tint = if (C.dark) Color(0xFF8E8E93) else Color(0xFF8A8A8E), modifier = Modifier.size(size * 0.62f))
         }
     }
 }
 
-/** iOS large title header: small buttons row, then a 34sp title */
+/** WhatsApp-style top bar: title on the left, action icons on the right */
 @Composable
 fun LargeTitle(title: String, left: @Composable () -> Unit = {}, right: @Composable () -> Unit = {}) {
-    Column(Modifier.fillMaxWidth().statusBarsPadding()) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            left(); Spacer(Modifier.weight(1f)); right()
+    Row(
+        Modifier.fillMaxWidth().background(C.Bar).statusBarsPadding().height(60.dp).padding(start = 4.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        left()
+        Text(title, color = C.Text, fontSize = 24.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+            modifier = Modifier.weight(1f).padding(start = 12.dp))
+        right()
+    }
+}
+
+/** sub-page header: back arrow + title */
+@Composable
+fun TopBar(title: String, subtitle: String? = null, onBack: () -> Unit, actions: @Composable () -> Unit = {}) {
+    Row(
+        Modifier.fillMaxWidth().background(C.Bar).statusBarsPadding().height(60.dp).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.material3.IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = C.Text)
         }
-        Text(title, color = C.Text, fontSize = 34.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp,
-            modifier = Modifier.padding(start = 16.dp, bottom = 8.dp))
+        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+            Text(title, color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            if (subtitle != null) Text(subtitle, color = C.Sub, fontSize = 13.sp, maxLines = 1)
+        }
+        actions()
     }
 }
 
 @Composable
 fun SearchField(value: String, onChange: (String) -> Unit, placeholder: String = "Search") {
     Row(
-        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().height(40.dp).glass(RoundedCornerShape(20.dp), 0.08f)
-            .padding(horizontal = 10.dp),
+        Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().height(48.dp).clip(RoundedCornerShape(24.dp)).background(C.Cell)
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Default.Search, null, tint = C.Sub, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(6.dp))
+        Icon(Icons.Default.Search, null, tint = C.Sub, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(12.dp))
         Box(Modifier.weight(1f)) {
             if (value.isEmpty()) Text(placeholder, color = C.Sub, fontSize = 17.sp)
-            BasicTextField(value, onChange, singleLine = true, textStyle = TextStyle(color = C.Text, fontSize = 17.sp), cursorBrush = SolidColor(C.Blue),
+            BasicTextField(value, onChange, singleLine = true, textStyle = TextStyle(color = C.Text, fontSize = 17.sp), cursorBrush = SolidColor(C.Text),
                 modifier = Modifier.fillMaxWidth())
         }
     }
 }
 
-/** rounded grouped list section (iOS Settings style) */
+/** filter chip (All / Unread …) */
 @Composable
-fun IosGroup(header: String? = null, footer: String? = null, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 22.dp)) {
-        if (header != null) Text(header.uppercase(), color = C.Sub, fontSize = 13.sp, letterSpacing = 0.3.sp, modifier = Modifier.padding(start = 14.dp, bottom = 6.dp))
-        Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(18.dp)), content = content)
-        if (footer != null) Text(footer, color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp))
+fun Chip(text: String, selected: Boolean, count: Int = 0, onClick: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(20.dp))
+            .then(if (selected) Modifier.background(C.Accent) else Modifier.border(1.dp, C.Sep, RoundedCornerShape(20.dp)))
+            .clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, color = if (selected) C.OnAccent else C.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        if (count > 0) Text("  $count", color = if (selected) C.OnAccent else C.Sub, fontSize = 13.sp)
     }
 }
 
-/** one row inside [IosGroup]; coloured icon tile, title, value and chevron */
+/** floating action button (rounded square, like WhatsApp) */
+@Composable
+fun Fab(icon: ImageVector, desc: String, small: Boolean = false, onClick: () -> Unit) {
+    Box(
+        Modifier.size(if (small) 44.dp else 58.dp).clip(RoundedCornerShape(if (small) 12.dp else 17.dp))
+            .background(if (small) C.Menu else C.Accent).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, desc, tint = if (small) C.Text else C.OnAccent, modifier = Modifier.size(if (small) 22.dp else 25.dp)) }
+}
+
+/** list section: small grey header, no card */
+@Composable
+fun IosGroup(header: String? = null, footer: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        if (header != null) Text(header, color = C.Sub, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp))
+        Column(Modifier.fillMaxWidth(), content = content)
+        if (footer != null) Text(footer, color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp))
+    }
+}
+
+/** settings row: grey icon, title + optional subtitle / value, optional switch */
 @Composable
 fun IosRow(
-    title: String, icon: ImageVector? = null, tile: Color = C.Blue, value: String? = null, danger: Boolean = false,
-    chevron: Boolean = true, last: Boolean = false, subtitle: String? = null,
+    title: String, icon: ImageVector? = null, @Suppress("UNUSED_PARAMETER") tile: Color = Color.Unspecified, value: String? = null, danger: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") chevron: Boolean = true, @Suppress("UNUSED_PARAMETER") last: Boolean = false, subtitle: String? = null,
     trailing: (@Composable () -> Unit)? = null, onClick: (() -> Unit)? = null,
 ) {
     Row(
-        Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).heightIn(min = 46.dp).padding(start = 14.dp),
+        Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).heightIn(min = 60.dp)
+            .padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Box(Modifier.size(30.dp).clip(RoundedCornerShape(7.dp)).background(tile), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = Color.White, modifier = Modifier.size(18.dp))
-            }
-            Spacer(Modifier.width(14.dp))
+            Icon(icon, null, tint = if (danger) C.Danger else C.Sub, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(24.dp))
         }
         Column(Modifier.weight(1f)) {
-            Row(Modifier.heightIn(min = 48.dp).padding(end = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                // title never wraps; the value shrinks (…) instead
-                Column(Modifier.weight(1f, fill = value == null)) {
-                    Text(title, color = if (danger) C.Danger else C.Text, fontSize = 16.sp, maxLines = 1, softWrap = false,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    if (subtitle != null) Text(subtitle, color = C.Sub, fontSize = 13.sp, maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                }
-                if (value != null) Text(
-                    value, color = C.Sub, fontSize = 15.sp, maxLines = 1, softWrap = false,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                    modifier = Modifier.weight(1f).padding(start = 12.dp),
-                )
-                if (trailing != null) trailing()
-                else if (chevron && onClick != null && !danger) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Color(0xFF5A5A5E), modifier = Modifier.size(20.dp))
-            }
-            if (!last) HorizontalDivider(thickness = 0.5.dp, color = C.Sep)
+            Text(title, color = if (danger) C.Danger else C.Text, fontSize = 17.sp, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            val sub = subtitle ?: value
+            if (!sub.isNullOrBlank()) Text(sub, color = C.Sub, fontSize = 14.sp, maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
+        if (trailing != null) { Spacer(Modifier.width(12.dp)); trailing() }
     }
+}
+
+@Composable
+fun AppSwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
+    androidx.compose.material3.Switch(
+        checked, onChange,
+        colors = androidx.compose.material3.SwitchDefaults.colors(
+            checkedTrackColor = C.Accent, checkedThumbColor = C.OnAccent,
+            uncheckedTrackColor = C.Cell, uncheckedThumbColor = C.Sub, uncheckedBorderColor = C.Sub,
+        ),
+    )
 }
 
 data class TabItem(val label: String, val icon: ImageVector, val badge: Int = 0, val dot: Boolean = false)
 
+/** bottom navigation with a pill behind the selected icon (WhatsApp / Material 3) */
 @Composable
 fun IosTabBar(items: List<TabItem>, selected: Int, onSelect: (Int) -> Unit) {
-    // floating glass pill, like iOS
-    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 8.dp)) {
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(32.dp)).background(Color(0xE01C1C1E))
-                .glass(RoundedCornerShape(32.dp), 0.06f).padding(vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
-        ) {
+    Column(Modifier.fillMaxWidth().background(C.Bar)) {
+        HorizontalDivider(thickness = 0.5.dp, color = C.Sep)
+        Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(top = 10.dp, bottom = 10.dp), horizontalArrangement = Arrangement.SpaceAround) {
             items.forEachIndexed { i, t ->
-                val c = if (i == selected) C.Accent else C.Sub
+                val on = i == selected
                 Column(
-                    Modifier.width(76.dp).clip(RoundedCornerShape(24.dp))
-                        .background(if (i == selected) Color.White.copy(alpha = 0.10f) else Color.Transparent)
-                        .clickable { onSelect(i) }.padding(vertical = 5.dp),
+                    Modifier.weight(1f).clickable(
+                        interactionSource = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null,
+                    ) { onSelect(i) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box {
-                        Icon(t.icon, t.label, tint = c, modifier = Modifier.size(27.dp))
+                        Box(Modifier.width(64.dp).height(32.dp).clip(RoundedCornerShape(16.dp)).background(if (on) C.Pill else Color.Transparent),
+                            contentAlignment = Alignment.Center) {
+                            Icon(t.icon, t.label, tint = C.Text, modifier = Modifier.size(24.dp))
+                        }
                         if (t.badge > 0) Box(
-                            Modifier.align(Alignment.TopEnd).padding(start = 18.dp).clip(CircleShape).background(Color(0xFFFF3B30)).padding(horizontal = 5.dp),
-                        ) { Text("${t.badge}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
-                        if (t.dot) Box(Modifier.align(Alignment.TopEnd).size(8.dp).clip(CircleShape).background(C.Accent))
+                            Modifier.align(Alignment.TopEnd).padding(end = 6.dp).clip(CircleShape).background(C.Accent).padding(horizontal = 6.dp, vertical = 1.dp),
+                        ) { Text(if (t.badge > 99) "99+" else "${t.badge}", color = C.OnAccent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                        if (t.dot) Box(Modifier.align(Alignment.TopEnd).padding(end = 10.dp, top = 2.dp).size(9.dp).clip(CircleShape).background(C.Accent))
                     }
-                    Text(t.label, color = c, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(4.dp))
+                    Text(t.label, color = C.Text, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium)
                 }
             }
         }
@@ -257,5 +313,34 @@ fun presenceText(online: Boolean, lastSeen: Long?, typing: Boolean): String = wh
             1 -> "last seen yesterday at ${clock(lastSeen)}"
             else -> "last seen ${SimpleDateFormat("dd/MM/yy", Locale.getDefault()).format(Date(lastSeen))}"
         }
+    }
+}
+
+/** a true full-screen layer (Compose dialogs otherwise sit below the status bar and get cut at the bottom on some phones) */
+@Composable
+fun FullScreenDialog(onDismiss: () -> Unit, followTheme: Boolean = false, secure: Boolean = false, content: @Composable () -> Unit) {
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        val view = androidx.compose.ui.platform.LocalView.current
+        androidx.compose.runtime.SideEffect {
+            (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.let { w ->
+                w.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+                w.setDimAmount(0f)
+                w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+                androidx.core.view.WindowCompat.setDecorFitsSystemWindows(w, false)
+                @Suppress("DEPRECATION") run {
+                    w.statusBarColor = android.graphics.Color.TRANSPARENT
+                    w.navigationBarColor = android.graphics.Color.TRANSPARENT
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 28) w.attributes = w.attributes.also {
+                    it.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+                androidx.core.view.WindowCompat.getInsetsController(w, view).isAppearanceLightStatusBars = followTheme && !C.dark
+                if (secure) w.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+        Box(Modifier.fillMaxSize()) { content() }
     }
 }

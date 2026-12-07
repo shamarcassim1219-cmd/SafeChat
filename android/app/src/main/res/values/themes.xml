@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg">#FF0B141A</color>
+    <color name="bg">#FFFFFFFF</color>
     <color name="accent">#FF00A884</color>
     <style name="Theme.SafeChat" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/bg</item>

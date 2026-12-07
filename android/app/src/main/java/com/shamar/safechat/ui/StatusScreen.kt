@@ -1,28 +1,35 @@
 package com.shamar.safechat.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.material.icons.automirrored.filled.Send
+
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.height
+
 import android.net.Uri
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.filled.Visibility
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -33,7 +40,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Lock
@@ -69,7 +75,7 @@ import com.shamar.safechat.App
 import com.shamar.safechat.Db
 import java.io.File
 
-val statusColors = listOf(0xFF00796BL, 0xFF5E35B1L, 0xFFC2185BL, 0xFF1565C0L, 0xFFEF6C00L, 0xFF37474FL)
+val statusColors = listOf(0xFF1C1C1EL, 0xFF3A3A3CL, 0xFF5E35B1L, 0xFFC2185BL, 0xFF1565C0L, 0xFF00796BL, 0xFFEF6C00L)
 
 @Composable
 fun rememberPhotoPicker(onPick: (Uri) -> Unit): () -> Unit {
@@ -85,48 +91,64 @@ fun StatusTab(ver: Long) {
     val byOwner = all.groupBy { it.owner }
     val mine = byOwner[me].orEmpty()
     var query by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
     val others = byOwner.filterKeys { it != me }.toList().sortedByDescending { it.second.last().ts }
         .filter { (o, _) -> query.isBlank() || (app.db.getContact(o)?.name ?: o).contains(query, true) }
     val recent = others.filter { (_, l) -> l.any { !it.viewed } }
     val viewed = others.filter { (_, l) -> l.all { it.viewed } }
+    var viewedOpen by remember { mutableStateOf(true) }
     var viewing by remember { mutableStateOf<List<Db.Status>?>(null) }
     var textStatus by remember { mutableStateOf(false) }
     var photo by remember { mutableStateOf<Uri?>(null) }
-    val pick = rememberPhotoPicker { uri -> photo = uri }
+    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) photo = uri }
+    val pick = { pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
 
-    LazyColumn(Modifier.fillMaxSize()) {
-        item {
-            LargeTitle("Status", right = {
-                IconButton(onClick = pick) { Icon(Icons.Default.PhotoCamera, "Photo status", tint = C.Blue) }
-                IconButton(onClick = { textStatus = true }) { Icon(Icons.Default.Edit, "Text status", tint = C.Blue) }
-            })
-            SearchField(query, { query = it })
-            Row(
-                Modifier.padding(16.dp).fillMaxWidth().glass(RoundedCornerShape(18.dp))
-                    .clickable { if (mine.isEmpty()) pick() else viewing = mine }.padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box {
-                    StatusRing(mine.size, 0, active = mine.isNotEmpty()) { Avatar(app.prefs.name.ifBlank { me }, 50.dp, app.repo.myAvatar()) }
-                    if (mine.isEmpty()) Box(
-                        Modifier.align(Alignment.BottomEnd).size(22.dp).clip(CircleShape).background(C.Accent).border(3.dp, C.Cell, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) { Icon(Icons.Default.Add, null, tint = Color.Black, modifier = Modifier.size(14.dp)) }
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize()) {
+            item {
+                LargeTitle("Updates", right = {
+                    IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
+                        Icon(Icons.Default.Search, "Search", tint = C.Text)
+                    }
+                })
+                if (searching) SearchField(query, { query = it })
+                Text("Status", color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 6.dp))
+                Row(
+                    Modifier.fillMaxWidth().clickable { if (mine.isEmpty()) pick() else viewing = mine }.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box {
+                        StatusRing(mine.size, mine.size, active = mine.isNotEmpty()) { Avatar(app.prefs.name.ifBlank { me }, 52.dp, app.repo.myAvatar()) }
+                        if (mine.isEmpty()) Box(
+                            Modifier.align(Alignment.BottomEnd).size(22.dp).clip(CircleShape).background(C.Accent).border(2.5.dp, C.Bg, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(Icons.Default.Add, null, tint = C.OnAccent, modifier = Modifier.size(14.dp)) }
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("My status", color = C.Text, fontWeight = FontWeight.Medium, fontSize = 17.sp)
+                        Text(if (mine.isEmpty()) "Tap to add status update" else timeShort(mine.last().ts), color = C.Sub, fontSize = 15.sp)
+                    }
                 }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("My status", color = C.Text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                    Text(if (mine.isEmpty()) "Add to my status" else timeShort(mine.last().ts), color = C.Sub, fontSize = 15.sp)
-                }
-                IconButton(onClick = pick) { Icon(Icons.Default.PhotoCamera, "Photo status", tint = C.Blue) }
-                IconButton(onClick = { textStatus = true }) { Icon(Icons.Default.Edit, "Text status", tint = C.Blue) }
             }
+            if (recent.isNotEmpty()) {
+                item { SectionLabel("Recent updates") }
+                items(recent.size, key = { "r" + recent[it].first }) { i -> val (o, l) = recent[i]; StatusRow(o, l) { viewing = l } }
+            }
+            if (viewed.isNotEmpty()) {
+                item {
+                    Row(Modifier.fillMaxWidth().clickable { viewedOpen = !viewedOpen }.padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { SectionLabel("Viewed updates") }
+                        Icon(if (viewedOpen) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null, tint = C.Sub)
+                    }
+                }
+                if (viewedOpen) items(viewed.size, key = { "v" + viewed[it].first }) { i -> val (o, l) = viewed[i]; StatusRow(o, l) { viewing = l } }
+            }
+            item { Spacer(Modifier.height(160.dp)) }
         }
-        if (recent.isNotEmpty()) item {
-            IosGroup("Recent updates") { recent.forEachIndexed { i, (o, l) -> StatusRow(o, l, i == recent.lastIndex) { viewing = l } } }
-        }
-        if (viewed.isNotEmpty()) item {
-            IosGroup("Viewed updates") { viewed.forEachIndexed { i, (o, l) -> StatusRow(o, l, i == viewed.lastIndex) { viewing = l } } }
+        Column(Modifier.align(Alignment.BottomEnd).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Fab(Icons.Default.Edit, "Text status", small = true) { textStatus = true }
+            Fab(Icons.Default.PhotoCamera, "Photo status") { pick() }
         }
     }
 
@@ -136,26 +158,28 @@ fun StatusTab(ver: Long) {
 }
 
 @Composable
-private fun StatusRow(owner: String, list: List<Db.Status>, last: Boolean, onClick: () -> Unit) {
+fun SectionLabel(text: String) {
+    Text(text, color = C.Sub, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp))
+}
+
+@Composable
+private fun StatusRow(owner: String, list: List<Db.Status>, onClick: () -> Unit) {
     val c = remember(owner, list.size) { App.get().db.getContact(owner) }
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        StatusRing(list.size, list.count { it.viewed }, active = true) { Avatar(c?.name ?: owner, 50.dp, c?.avatar) }
-        Spacer(Modifier.width(12.dp))
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        StatusRing(list.size, list.count { it.viewed }, active = true) { Avatar(c?.name ?: owner, 52.dp, c?.avatar) }
+        Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Column(Modifier.padding(vertical = 14.dp)) {
-                Text(c?.name ?: owner, color = C.Text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                Text(timeShort(list.last().ts) + ", " + clock(list.last().ts), color = C.Sub, fontSize = 15.sp)
-            }
-            if (!last) androidx.compose.material3.HorizontalDivider(thickness = 0.5.dp, color = C.Sep)
+            Text(c?.name ?: owner, color = C.Text, fontWeight = FontWeight.Medium, fontSize = 17.sp)
+            Text(timeShort(list.last().ts).let { if (it.contains(':')) it else it + ", " + clock(list.last().ts) }, color = C.Sub, fontSize = 15.sp)
         }
     }
 }
 
-/** green ring around the avatar, grey when everything is viewed */
+/** ring around the avatar: bold when there is something new, grey when everything is viewed */
 @Composable
 private fun StatusRing(count: Int, viewed: Int, active: Boolean, content: @Composable () -> Unit) {
-    val color = when { !active -> Color.Transparent; viewed >= count -> C.Sub; else -> C.Accent }
-    Box(Modifier.size(58.dp).border(2.5.dp, color, CircleShape).padding(4.dp), contentAlignment = Alignment.Center) { content() }
+    val color = when { !active -> Color.Transparent; viewed >= count -> C.Sub.copy(alpha = 0.5f); else -> C.Text }
+    Box(Modifier.size(62.dp).border(2.5.dp, color, CircleShape).padding(4.dp), contentAlignment = Alignment.Center) { content() }
 }
 
 @Composable
@@ -171,15 +195,23 @@ fun StatusViewer(list: List<Db.Status>, onClose: () -> Unit) {
     var showViews by remember { mutableStateOf(false) }
     val views = remember(s.id, showViews) { if (mine) app.db.statusViews(s.id) else emptyList() }
 
-    LaunchedEffect(s.id, paused) {
+    var reply by remember(s.id) { mutableStateOf("") }
+    var typing by remember(s.id) { mutableStateOf(false) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val length = remember(s.id) {
+        if (s.kind == "video") (runCatching { org.json.JSONObject(s.meta ?: "{}").optLong("dur") }.getOrDefault(0L)).coerceIn(3_000L, 90_000L).toInt()
+        else 5000
+    }
+    val waiting = s.kind == "video" && s.media == null
+    LaunchedEffect(s.id, paused, typing, waiting) {
         app.repo.viewStatus(s)
-        if (s.kind == "image" && s.media == null) app.repo.fetchStatusMedia(s.id)
-        if (paused) { progress.stop(); return@LaunchedEffect }
-        progress.animateTo(1f, tween(((1f - progress.value) * 5000).toInt().coerceAtLeast(1), easing = LinearEasing))
+        if ((s.kind == "image" || s.kind == "video") && s.media == null) app.repo.fetchStatusMedia(s.id)
+        if (paused || typing || waiting) { progress.stop(); return@LaunchedEffect }
+        progress.animateTo(1f, tween(((1f - progress.value) * length).toInt().coerceAtLeast(1), easing = LinearEasing))
         if (index < list.lastIndex) index++ else onClose()
     }
 
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    FullScreenDialog(onDismiss = onClose) {
         Box(
             Modifier.fillMaxSize().background(if (s.kind == "text") Color(s.bg) else Color.Black)
                 .clickable { if (index < list.lastIndex) index++ else onClose() },
@@ -187,19 +219,42 @@ fun StatusViewer(list: List<Db.Status>, onClose: () -> Unit) {
             when {
                 s.kind == "text" -> Text(s.body, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center).padding(32.dp))
+                s.kind == "video" && s.media != null -> StatusVideo(s.media, paused || typing, Modifier.fillMaxSize())
                 s.media != null -> AsyncImage(File(s.media), null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                 else -> Text("Loading…", color = Color.White, modifier = Modifier.align(Alignment.Center))
             }
-            if (s.kind == "image" && s.body.isNotBlank()) Text(s.body, color = Color.White, fontSize = 16.sp, textAlign = TextAlign.Center,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (mine) 90.dp else 40.dp).fillMaxWidth().background(Color(0x66000000)).padding(16.dp))
+            if ((s.kind == "image" || s.kind == "video") && s.body.isNotBlank()) Text(s.body, color = Color.White, fontSize = 16.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 90.dp).fillMaxWidth().background(Color(0x66000000)).padding(16.dp))
             if (mine) Row(
                 Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 18.dp)
-                    .glass(RoundedCornerShape(22.dp), 0.14f).clickable { paused = true; showViews = true }.padding(horizontal = 18.dp, vertical = 10.dp),
+                    .frost(RoundedCornerShape(22.dp)).clickable { paused = true; showViews = true }.padding(horizontal = 18.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Default.Visibility, null, tint = Color.White, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("${views.size}", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            if (!mine) Row(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().safeDrawingPadding().imePadding().padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f).frost(RoundedCornerShape(24.dp)).padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    if (reply.isEmpty()) Text("Reply…", color = Color.White.copy(alpha = 0.7f), fontSize = 16.sp)
+                    BasicTextField(reply, { reply = it.take(2000) }, textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 16.sp),
+                        cursorBrush = SolidColor(Color.White),
+                        modifier = Modifier.fillMaxWidth().onFocusChanged { typing = it.isFocused || reply.isNotEmpty() })
+                }
+                if (reply.isNotBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    IconButton(onClick = {
+                        app.repo.replyToStatus(s, reply.trim()); reply = ""
+                        android.widget.Toast.makeText(ctx, "Sent", android.widget.Toast.LENGTH_SHORT).show()
+                        onClose()
+                    }, modifier = Modifier.size(48.dp).clip(CircleShape).background(Color.White)) {
+                        Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = Color.Black)
+                    }
+                }
             }
 
             Column(Modifier.safeDrawingPadding().padding(8.dp)) {
@@ -263,23 +318,33 @@ private fun SeenBySheet(views: List<Pair<String, Long>>, onClose: () -> Unit) {
 @Composable
 fun PhotoStatusComposer(uri: Uri, onClose: () -> Unit) {
     val app = App.get()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     var caption by remember { mutableStateOf("") }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().imePadding()) {
-            AsyncImage(uri, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-            IconButton(onClick = onClose, modifier = Modifier.padding(8.dp).glass(CircleShape, 0.14f)) {
+    val isVideo = remember(uri) { ctx.contentResolver.getType(uri).orEmpty().startsWith("video/") }
+    FullScreenDialog(onDismiss = onClose) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            if (isVideo) StatusVideo(uri.toString(), paused = false, modifier = Modifier.fillMaxSize())
+            else AsyncImage(uri, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+        }
+        Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+            IconButton(onClick = onClose, modifier = Modifier.padding(8.dp).frost(CircleShape)) {
                 Icon(Icons.Default.Close, "Close", tint = Color.White)
             }
             Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f).glass(RoundedCornerShape(24.dp), 0.14f).padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Box(Modifier.weight(1f).frost(RoundedCornerShape(24.dp)).padding(horizontal = 16.dp, vertical = 12.dp)) {
                     if (caption.isEmpty()) Text("Add a caption…", color = Color(0xAAFFFFFF), fontSize = 16.sp)
                     BasicTextField(caption, { caption = it.take(300) }, textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 16.sp),
                         cursorBrush = SolidColor(Color.White), modifier = Modifier.fillMaxWidth())
                 }
                 Spacer(Modifier.width(10.dp))
                 IconButton(
-                    onClick = { app.repo.postImageStatus(uri, caption.trim()); onClose() },
-                    modifier = Modifier.size(52.dp).clip(CircleShape).background(C.Accent),
+                    onClick = {
+                        if (!isVideo) app.repo.postImageStatus(uri, caption.trim())
+                        else if (!app.repo.postVideoStatus(uri, caption.trim()))
+                            android.widget.Toast.makeText(ctx, "Max 16 MB", android.widget.Toast.LENGTH_SHORT).show()
+                        onClose()
+                    },
+                    modifier = Modifier.size(52.dp).clip(CircleShape).background(Color.White),
                 ) { Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = Color.Black) }
             }
         }
@@ -292,7 +357,7 @@ fun TextStatusComposer(onClose: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var colorIdx by remember { mutableIntStateOf(0) }
     val bg = statusColors[colorIdx]
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    FullScreenDialog(onDismiss = onClose) {
         Box(Modifier.fillMaxSize().background(Color(bg)).safeDrawingPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(8.dp)) {
                 IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
@@ -311,8 +376,27 @@ fun TextStatusComposer(onClose: () -> Unit) {
             )
             if (text.isNotBlank()) IconButton(
                 onClick = { app.repo.postTextStatus(text.trim(), bg); onClose() },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp).size(56.dp).clip(CircleShape).background(C.Accent),
-            ) { Icon(Icons.AutoMirrored.Filled.Send, "Post status", tint = Color.White) }
+                modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp).size(52.dp).clip(CircleShape).background(Color.White),
+            ) { Icon(Icons.AutoMirrored.Filled.Send, "Post status", tint = Color.Black) }
         }
     }
+}
+
+
+/** plays a status video (muted while paused) */
+@Composable
+fun StatusVideo(src: String, paused: Boolean, modifier: Modifier) {
+    var view by remember { mutableStateOf<android.widget.VideoView?>(null) }
+    androidx.compose.ui.viewinterop.AndroidView(
+        factory = { c ->
+            android.widget.VideoView(c).apply {
+                if (src.startsWith("content:")) setVideoURI(android.net.Uri.parse(src)) else setVideoPath(src)
+                setOnPreparedListener { it.isLooping = true; start() }
+                view = this
+            }
+        },
+        onRelease = { it.stopPlayback() },
+        modifier = modifier,
+    )
+    LaunchedEffect(paused, view) { view?.let { if (paused) it.pause() else if (!it.isPlaying) it.start() } }
 }

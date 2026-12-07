@@ -17,6 +17,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.automirrored.filled.ScreenShare
+import androidx.compose.material.icons.automirrored.filled.StopScreenShare
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -78,8 +81,39 @@ import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
 
+/** true while the call screen is a small picture-in-picture window */
+internal val pipMode = mutableStateOf(false)
+/** shrink the call into picture-in-picture; false when the phone can't */
+internal var requestPip: (() -> Boolean)? = null
+
 class CallActivity : ComponentActivity() {
     private val action = mutableStateOf<String?>(null)
+
+    private fun videoCallActive(): Boolean {
+        val s = CallManager.state.value
+        if (s != null && s.video && s.phase != CallManager.Phase.ENDED && s.phase != CallManager.Phase.RINGING_IN) return true
+        val g = GroupCall.state.value
+        return g != null && g.phase == GroupCall.Phase.IN_CALL
+    }
+
+    private fun enterPip(): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < 26 || !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
+        return runCatching {
+            enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(9, 16)).build())
+        }.getOrDefault(false)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (videoCallActive()) enterPip()
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pipMode.value = isInPictureInPictureMode
+    }
+
+    override fun onDestroy() { if (requestPip != null) requestPip = null; pipMode.value = false; super.onDestroy() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,8 +121,15 @@ class CallActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setShowWhenLocked(true); setTurnScreenOn(true)
         action.value = intent.getStringExtra("action")
+        requestPip = { videoCallActive() && enterPip() }
         val peer = intent.getStringExtra("peer"); val video = intent.getBooleanExtra("video", false)
-        setContent { SafeTheme { CallScreen(action.value, peer, video, onDone = { finish() }) } }
+        setContent {
+            SafeTheme {
+                val gs by GroupCall.state.collectAsState()
+                if (peer?.startsWith("g:") == true || gs != null) GroupCallScreen(action.value, peer, video, onDone = { finish() })
+                else CallScreen(action.value, peer, video, onDone = { finish() })
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -104,8 +145,8 @@ class CallActivity : ComponentActivity() {
     }
 }
 
-private val Red = Color(0xFFFF453A)
-private val Green = Color(0xFF30D158)
+internal val Red = Color(0xFFFF453A)
+internal val Green = Color(0xFF30D158)
 
 @Composable
 private fun CallScreen(action: String?, peer: String?, video: Boolean, onDone: () -> Unit) {
@@ -137,10 +178,13 @@ private fun CallScreen(action: String?, peer: String?, video: Boolean, onDone: (
     }
 
     val st = s ?: return
+    Box(Modifier.fillMaxSize()) {
     when {
         st.phase == CallManager.Phase.RINGING_IN -> IncomingCall(st)
-        st.video -> VideoCall(st, onMinimize = onDone)
+        st.video -> VideoCall(st, onMinimize = { if (requestPip?.invoke() != true) onDone() })
         else -> VoiceCall(st, onMinimize = onDone)
+    }
+    if (!pipMode.value) WaitingBanner()
     }
 }
 
@@ -157,14 +201,14 @@ private fun statusLine(s: CallManager.State, now: Long): String = when (s.phase)
 }
 
 @Composable
-private fun rememberNow(): Long {
+internal fun rememberNow(): Long {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(500) } }
     return now
 }
 
 @Composable
-private fun EncryptedLabel(text: String) {
+internal fun EncryptedLabel(text: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.Lock, null, tint = Color.White.copy(alpha = 0.75f), modifier = Modifier.size(13.dp))
         Spacer(Modifier.width(6.dp))
@@ -173,7 +217,7 @@ private fun EncryptedLabel(text: String) {
 }
 
 @Composable
-private fun RoundButton(icon: ImageVector, label: String, bg: Color, tint: Color = Color.White, size: Dp = 70.dp, onClick: () -> Unit) {
+internal fun RoundButton(icon: ImageVector, label: String, bg: Color, tint: Color = Color.White, size: Dp = 70.dp, onClick: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.width(84.dp)) {
         IconButton(onClick = onClick, modifier = Modifier.size(size).clip(CircleShape).background(bg)) {
             Icon(icon, label, tint = tint, modifier = Modifier.size(size * 0.42f))
@@ -246,7 +290,7 @@ private fun QualityBadge(q: Int, reconnecting: Boolean) {
 @Composable
 private fun VoiceCall(s: CallManager.State, onMinimize: () -> Unit) {
     val now = rememberNow()
-    Box(Modifier.fillMaxSize().background(Color(0xFF10241B))) {
+    Box(Modifier.fillMaxSize().background(Color(0xFF0E0E10))) {
         Box(Modifier.offset((-120).dp, 60.dp).size(620.dp).clip(CircleShape).background(Green.copy(alpha = 0.10f)))
         Column(Modifier.fillMaxSize().statusBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth().padding(8.dp)) {
@@ -283,7 +327,7 @@ private fun VoiceCall(s: CallManager.State, onMinimize: () -> Unit) {
 // ---------------------------------------------------------------- video
 
 @Composable
-private fun VideoView(track: VideoTrack?, mirror: Boolean, overlay: Boolean, modifier: Modifier) {
+internal fun VideoView(track: VideoTrack?, mirror: Boolean, overlay: Boolean, modifier: Modifier) {
     val egl = CallManager.egl ?: return
     var renderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
     AndroidView(
@@ -312,6 +356,19 @@ private fun VideoCall(s: CallManager.State, onMinimize: () -> Unit) {
     val now = rememberNow()
     val remote by CallManager.remoteVideo.collectAsState()
     val local by CallManager.localVideo.collectAsState()
+    val sharing by CallManager.sharing.collectAsState()
+    val app = App.get()
+    val shareScreen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val data = res.data
+        if (res.resultCode == android.app.Activity.RESULT_OK && data != null) CallManager.requestScreen(app, data)
+    }
+    if (pipMode.value) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            if (remote != null && s.remoteCam) VideoView(remote, mirror = false, overlay = false, modifier = Modifier.fillMaxSize())
+            else Avatar(s.name, 72.dp, s.avatar)
+        }
+        return
+    }
     Box(Modifier.fillMaxSize().background(Color(0xFF2A2F3A))) {
         if (remote != null && s.remoteCam && s.phase != CallManager.Phase.OUTGOING) {
             VideoView(remote, mirror = false, overlay = false, modifier = Modifier.fillMaxSize())
@@ -338,11 +395,11 @@ private fun VideoCall(s: CallManager.State, onMinimize: () -> Unit) {
             }
         }
         // my camera
-        if (local != null && s.camOn) {
+        if (local != null && (s.camOn || sharing)) {
             Box(
                 Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 70.dp, end = 16.dp).size(112.dp, 160.dp)
                     .clip(RoundedCornerShape(16.dp)).border(1.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(16.dp)),
-            ) { VideoView(local, mirror = true, overlay = true, modifier = Modifier.fillMaxSize()) }
+            ) { VideoView(local, mirror = !sharing, overlay = true, modifier = Modifier.fillMaxSize()) }
         }
         if (s.phase == CallManager.Phase.RECONNECTING) Box(Modifier.align(Alignment.Center).alpha(0.95f)) { QualityBadge(1, true) }
         // controls
@@ -352,6 +409,13 @@ private fun VideoCall(s: CallManager.State, onMinimize: () -> Unit) {
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             SmallCtl(Icons.Default.Cameraswitch, "Flip camera", false) { CallManager.flipCamera() }
+            SmallCtl(if (sharing) Icons.AutoMirrored.Filled.StopScreenShare else Icons.AutoMirrored.Filled.ScreenShare, if (sharing) "Stop sharing" else "Share screen", sharing) {
+                if (sharing) CallManager.stopScreen()
+                else runCatching {
+                    val pm = app.getSystemService(android.media.projection.MediaProjectionManager::class.java)
+                    shareScreen.launch(pm.createScreenCaptureIntent())
+                }
+            }
             SmallCtl(if (s.camOn) Icons.Default.Videocam else Icons.Default.VideocamOff, if (s.camOn) "Turn camera off" else "Turn camera on", s.camOn) { CallManager.toggleCamera() }
             SmallCtl(if (s.muted) Icons.Default.MicOff else Icons.Default.Mic, if (s.muted) "Unmute" else "Mute", s.muted) { CallManager.toggleMute() }
             SmallCtl(Icons.AutoMirrored.Filled.VolumeUp, "Speaker", s.speaker) { CallManager.toggleSpeaker() }
@@ -366,5 +430,37 @@ private fun VideoCall(s: CallManager.State, onMinimize: () -> Unit) {
 private fun SmallCtl(icon: ImageVector, label: String, on: Boolean, onClick: () -> Unit) {
     IconButton(onClick = onClick, modifier = Modifier.size(56.dp).clip(CircleShape).background(if (on) Color.White else Color.White.copy(alpha = 0.16f))) {
         Icon(icon, label, tint = if (on) Color.Black else Color.White)
+    }
+}
+
+
+/** someone else is calling while I'm on a call */
+@Composable
+private fun WaitingBanner() {
+    val w by CallManager.waiting.collectAsState()
+    val ww = w ?: return
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp).fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp)).background(Color(0xF21C1C1E)).padding(16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Avatar(ww.name, 44.dp, App.get().db.getContact(ww.from)?.avatar)
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(ww.name, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text(if (ww.video) "Incoming video call" else "Incoming voice call", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp)
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Decline", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(Red).clickable { CallManager.declineWaiting() }.padding(vertical = 12.dp))
+                Text("End & accept", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(Green).clickable { CallManager.acceptWaiting() }.padding(vertical = 12.dp))
+            }
+        }
     }
 }

@@ -25,24 +25,27 @@ import com.shamar.safechat.R
 class CallService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val video = intent?.getBooleanExtra("video", false) ?: false
+        val screen = intent?.getBooleanExtra("screen", false) ?: false
         var type = 0
         if (Build.VERSION.SDK_INT >= 30) {
             type = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             if (video && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
                 type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            if (screen) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         }
         try {
             ServiceCompat.startForeground(this, CallNotifications.ONGOING_ID, CallNotifications.ongoing(this), type)
         } catch (_: Exception) { }
+        if (screen) CallManager.onScreenServiceReady()
         return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
-        fun start(ctx: Context, video: Boolean, incoming: Boolean) {
+        fun start(ctx: Context, video: Boolean, incoming: Boolean, screen: Boolean = false) {
             try {
-                ContextCompat.startForegroundService(ctx, Intent(ctx, CallService::class.java).putExtra("video", video))
+                ContextCompat.startForegroundService(ctx, Intent(ctx, CallService::class.java).putExtra("video", video).putExtra("screen", screen))
             } catch (_: Exception) { }
         }
 
@@ -65,8 +68,8 @@ class CallService : Service() {
 class CallActionReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         when (intent.action) {
-            ACTION_DECLINE -> CallManager.decline()
-            ACTION_HANGUP -> CallManager.hangup()
+            ACTION_DECLINE -> if (GroupCall.active()) GroupCall.decline() else CallManager.decline()
+            ACTION_HANGUP -> if (GroupCall.active()) GroupCall.hangup() else CallManager.hangup()
         }
     }
     companion object {

@@ -1,5 +1,21 @@
 package com.shamar.safechat.ui
 
+import androidx.compose.material.icons.filled.Groups
+
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Message
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.draw.alpha
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -72,103 +88,146 @@ import kotlinx.coroutines.launch
 fun HomeScreen(onOpenChat: (String) -> Unit) {
     val app = App.get()
     val ver by app.repo.changes.collectAsState()
-    var tab by rememberSaveable { mutableIntStateOf(2) } // 0 Status, 1 Calls, 2 Chats, 3 Settings
+    var tab by rememberSaveable { mutableIntStateOf(0) } // 0 Chats, 1 Updates, 2 Calls, 3 Settings
     val chats = remember(ver) { app.db.chats() }
-    val unread = chats.sumOf { it.unread }
+    val unread = chats.count { it.unread > 0 && !it.archived }
     val newStatus = remember(ver) { app.db.statuses().any { !it.viewed && it.owner != app.prefs.username } }
+    val missed = remember(ver) { app.db.calls().takeWhile { !it.out && it.result in setOf("missed", "declined") }.size }
+    androidx.activity.compose.BackHandler(enabled = tab != 0) { tab = 0 }
 
-    GlassBackground { Scaffold(
-        containerColor = Color.Transparent,
-        bottomBar = {
+    Box(Modifier.fillMaxSize().background(C.Bg)) {
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when (tab) {
+                    0 -> ChatsTab(chats, onOpenChat, onSettings = { tab = 3 })
+                    1 -> StatusTab(ver)
+                    2 -> CallsTab(ver, onOpenChat)
+                    3 -> SettingsTab(onOpenChat)
+                }
+            }
             IosTabBar(
                 listOf(
-                    TabItem("Status", Icons.Default.DonutLarge, dot = newStatus),
-                    TabItem("Calls", Icons.Default.Call),
                     TabItem("Chats", Icons.AutoMirrored.Filled.Chat, badge = unread),
+                    TabItem("Updates", Icons.Default.DonutLarge, dot = newStatus),
+                    TabItem("Calls", Icons.Default.Call, badge = missed),
                     TabItem("Settings", Icons.Default.Settings),
                 ),
                 tab,
             ) { tab = it }
-        },
-    ) { pad ->
-        Box(Modifier.fillMaxSize().padding(bottom = pad.calculateBottomPadding())) {
-            when (tab) {
-                0 -> StatusTab(ver)
-                1 -> CallsTab(ver, onOpenChat)
-                2 -> ChatsTab(chats, onOpenChat)
-                3 -> SettingsTab()
-            }
         }
-    } }
+    }
 }
 
 @Composable
-private fun ChatsTab(chats: List<Db.Chat>, onOpen: (String) -> Unit) {
+private fun ChatsTab(chats: List<Db.Chat>, onOpen: (String) -> Unit, onSettings: () -> Unit) {
     val app = App.get()
     val status by app.relay.status.collectAsState()
     var query by remember { mutableStateOf("") }
-    var filter by remember { mutableIntStateOf(0) }
-    var newChat by remember { mutableStateOf(false) }
+    var filter by remember { mutableIntStateOf(0) } // 0 All, 1 Unread, 2 Pinned
+    var selectContact by remember { mutableStateOf(false) }
     var showArchived by remember { mutableStateOf(false) }
+    var showLocked by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
     var actionsFor by remember { mutableStateOf<Db.Chat?>(null) }
-    val archivedCount = chats.count { it.archived }
+    var menu by remember { mutableStateOf(false) }
+    var starred by remember { mutableStateOf(false) }
+    val archivedCount = chats.count { it.archived && !it.locked }
+    val lockedCount = chats.count { it.locked }
+    val unreadCount = chats.count { it.unread > 0 && !it.archived }
     var statusPhoto by remember { mutableStateOf<android.net.Uri?>(null) }
     val pick = rememberPhotoPicker { uri -> statusPhoto = uri }
-    val shown = chats.filter {
-        it.archived == showArchived &&
-            (query.isBlank() || it.name.contains(query, true) || it.last.contains(query, true)) && (filter == 0 || it.unread > 0)
+    val lockedPeers = chats.filter { it.locked }.map { it.peer }.toSet()
+    val hits = remember(query, chats) {
+        if (query.trim().length >= 2) app.db.search(query.trim()).filter { it.peer !in lockedPeers } else emptyList()
     }
+    val shown = chats.filter {
+        (if (showLocked) it.locked else !it.locked && it.archived == showArchived) &&
+            (query.isBlank() || it.name.contains(query, true) || it.peer.contains(query, true)) &&
+            when (filter) { 1 -> it.unread > 0; 2 -> it.pinned; 3 -> it.peer.startsWith("g:"); else -> true }
+    }
+    androidx.activity.compose.BackHandler(enabled = showArchived || showLocked) { showArchived = false; showLocked = false }
 
-    LazyColumn(Modifier.fillMaxSize()) {
-        item {
-            LargeTitle(
-                when { showArchived -> "Archived"; status.online -> "Chats"; else -> "Connecting…" },
-                left = {
-                    if (showArchived) IconButton(onClick = { showArchived = false }) {
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Back", tint = C.Blue, modifier = Modifier.size(32.dp))
-                    } else IconButton(onClick = { newChat = true }) { Icon(Icons.Default.QrCodeScanner, "Scan QR or add contact", tint = C.Blue) }
-                },
-                right = {
-                    IconButton(onClick = pick) { Icon(Icons.Default.CameraAlt, "Post a photo status", tint = C.Blue) }
-                    IconButton(onClick = { newChat = true }) {
-                        Box(Modifier.size(28.dp).clip(CircleShape).background(C.Accent), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Add, "New chat", tint = Color.Black, modifier = Modifier.size(20.dp))
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize()) {
+            item {
+                if (showLocked) TopBar("Locked chats", onBack = { showLocked = false })
+                else if (showArchived) TopBar("Archived", onBack = { showArchived = false })
+                else LargeTitle(
+                    if (status.online) "SafeChat" else "Connecting…",
+                    right = {
+                        IconButton(onClick = pick) { Icon(Icons.Default.CameraAlt, "Camera", tint = C.Text) }
+                        Box {
+                            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More", tint = C.Text) }
+                            DropdownMenu(menu, { menu = false }, containerColor = C.Menu) {
+                                DropdownMenuItem({ Text("New chat", color = C.Text) }, { menu = false; selectContact = true })
+                                DropdownMenuItem({ Text("Starred", color = C.Text) }, { menu = false; starred = true })
+                                DropdownMenuItem({ Text("Archived", color = C.Text) }, { menu = false; showArchived = true })
+                                DropdownMenuItem({ Text("Settings", color = C.Text) }, { menu = false; onSettings() })
+                            }
                         }
+                    },
+                )
+                if (!showArchived && !showLocked) {
+                    SearchField(query, { query = it }, "Search")
+                    androidx.compose.foundation.lazy.LazyRow(
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        item { Chip("All", filter == 0) { filter = 0 } }
+                        item { Chip("Unread", filter == 1, unreadCount) { filter = 1 } }
+                        item { Chip("Pinned", filter == 2) { filter = 2 } }
+                        item { Chip("Groups", filter == 3) { filter = 3 } }
                     }
-                },
-            )
-            SearchField(query, { query = it })
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("All", "Unread").forEachIndexed { i, t ->
-                    Text(
-                        t, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = if (filter == i) C.Accent else Color(0xFFEBEBF5),
-                        modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(if (filter == i) Color(0xFF0F3A22) else C.Cell)
-                            .clickable { filter = i }.padding(horizontal = 14.dp, vertical = 6.dp),
-                    )
                 }
             }
-        }
-        if (shown.isEmpty()) item {
-            Column(Modifier.fillMaxWidth().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(Icons.Default.Lock, null, tint = C.Sub, modifier = Modifier.size(36.dp))
-                Text(if (chats.isEmpty()) "No chats yet. Tap + to start one." else "Nothing here", color = C.Sub, fontSize = 15.sp)
+            if (!showArchived && !showLocked && lockedCount > 0 && query.isBlank()) item {
+                Row(
+                    Modifier.fillMaxWidth().clickable { askPhoneLock(ctx, "Locked chats") { showLocked = true } }.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Lock, null, tint = C.Sub, modifier = Modifier.size(24.dp))
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Text("Locked chats", color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text("$lockedCount", color = C.Sub, fontSize = 14.sp)
+                }
             }
-        }
-        if (!showArchived && archivedCount > 0) item {
-            Row(
-                Modifier.fillMaxWidth().clickable { showArchived = true }.padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Default.Archive, null, tint = C.Sub, modifier = Modifier.padding(horizontal = 14.dp).size(22.dp))
-                Text("Archived", color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                Text("$archivedCount", color = C.Sub, fontSize = 15.sp)
+            if (!showArchived && !showLocked && archivedCount > 0 && query.isBlank()) item {
+                Row(
+                    Modifier.fillMaxWidth().clickable { showArchived = true }.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Archive, null, tint = C.Sub, modifier = Modifier.size(24.dp))
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Text("Archived", color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text("$archivedCount", color = C.Sub, fontSize = 14.sp)
+                }
             }
+            if (shown.isEmpty() && hits.isEmpty()) item {
+                Column(Modifier.fillMaxWidth().padding(48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Default.Lock, null, tint = C.Sub, modifier = Modifier.size(34.dp))
+                }
+            }
+            items(shown, key = { it.peer }) { c -> ChatRow(c, onLong = { actionsFor = c }) { onOpen(c.peer) } }
+            if (hits.isNotEmpty()) {
+                item {
+                    Text("Messages", color = C.Sub, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp))
+                }
+                items(hits, key = { "m" + it.id }) { m -> MessageHitRow(m, query.trim()) { app.jumpTo = m.id; onOpen(m.peer) } }
+            }
+            item { Spacer(Modifier.height(90.dp)) }
         }
-        items(shown, key = { it.peer }) { c -> ChatRow(c, onLong = { actionsFor = c }) { onOpen(c.peer) } }
+        if (!showArchived && !showLocked) Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
+            Fab(Icons.AutoMirrored.Filled.Message, "New chat") { selectContact = true }
+        }
     }
     actionsFor?.let { ChatActions(it) { actionsFor = null } }
-
-    if (newChat) NewChatDialog(onDismiss = { newChat = false }, onOpen = { newChat = false; onOpen(it) })
+    if (selectContact) SelectContactScreen(onClose = { selectContact = false }) { selectContact = false; onOpen(it) }
+    if (starred) StarredScreen(onClose = { starred = false }) { m -> starred = false; app.jumpTo = m.id; onOpen(m.peer) }
     statusPhoto?.let { PhotoStatusComposer(it) { statusPhoto = null } }
 }
 
@@ -179,46 +238,129 @@ private fun ChatRow(c: Db.Chat, onLong: () -> Unit, onClick: () -> Unit) {
     val typing by app.repo.typing.collectAsState()
     val presence by app.repo.presence.collectAsState()
     val isTyping = (typing[c.peer] ?: 0L) > System.currentTimeMillis()
-    Row(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLong).padding(start = 16.dp).height(76.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLong).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Box {
-            Avatar(c.name, 52.dp, c.avatar)
+            Avatar(c.name, 54.dp, c.avatar, group = c.peer.startsWith("g:"))
             if (presence[c.peer]?.online == true) Box(
-                Modifier.align(Alignment.BottomEnd).size(14.dp).clip(CircleShape).background(C.Accent).border(2.5.dp, C.Bg, CircleShape),
+                Modifier.align(Alignment.BottomEnd).size(14.dp).clip(CircleShape).background(C.Text).border(2.5.dp, C.Bg, CircleShape),
             )
         }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f).fillMaxSize()) {
-            Column(Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.Center) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(c.name, color = C.Text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    Text(timeShort(c.ts), color = if (c.unread > 0) C.Accent else C.Sub, fontSize = 15.sp)
-                }
-                Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (isTyping) Text("typing…", color = C.Accent, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                    else {
-                        if (c.lastOut) { Ticks(c.lastStatus); Spacer(Modifier.width(3.dp)) }
-                        Text(c.last, color = C.Sub, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    }
-                    if (c.muted) Icon(Icons.AutoMirrored.Filled.VolumeOff, "Muted", tint = C.Sub, modifier = Modifier.padding(start = 4.dp).size(16.dp))
-                    if (c.pinned) Icon(Icons.Default.PushPin, "Pinned", tint = C.Sub, modifier = Modifier.padding(start = 4.dp).size(16.dp))
-                    if (c.unread > 0) Box(
-                        Modifier.heightIn(min = 20.dp).clip(CircleShape).background(C.Accent).padding(horizontal = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) { Text("${c.unread}", color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
-                }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(c.name, color = C.Text, fontWeight = FontWeight.Medium, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(timeShort(c.ts), color = if (c.unread > 0) C.Text else C.Sub, fontSize = 13.sp,
+                    fontWeight = if (c.unread > 0) FontWeight.SemiBold else FontWeight.Normal)
             }
-            HorizontalDivider(thickness = 0.5.dp, color = C.Sep)
+            Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (isTyping) Text("typing…", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                else {
+                    if (c.lastOut) { Ticks(c.lastStatus); Spacer(Modifier.width(3.dp)) }
+                    val who = if (c.peer.startsWith("g:") && !c.lastOut && c.lastSender != null)
+                        (app.db.getContact(c.lastSender)?.name ?: c.lastSender) + ": " else ""
+                    Text(who + c.last, color = C.Sub, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                }
+                if (c.muted) Icon(Icons.AutoMirrored.Filled.VolumeOff, "Muted", tint = C.Sub, modifier = Modifier.padding(start = 6.dp).size(17.dp))
+                if (c.pinned) Icon(Icons.Default.PushPin, "Pinned", tint = C.Sub, modifier = Modifier.padding(start = 6.dp).size(17.dp))
+                if (c.unread > 0) Box(
+                    Modifier.padding(start = 6.dp).heightIn(min = 21.dp).widthIn(min = 21.dp).clip(CircleShape).background(C.Accent).padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Text("${c.unread}", color = C.OnAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+            }
         }
+    }
+}
+
+/** WhatsApp "Select contact": new contact (username / link / QR), invite, contact list */
+@Composable
+fun SelectContactScreen(onClose: () -> Unit, onOpen: (String) -> Unit) {
+    val app = App.get()
+    val ctx = LocalContext.current
+    val contacts = remember { app.db.contacts() }
+    var searching by remember { mutableStateOf(false) }
+    var q by remember { mutableStateOf("") }
+    var newContact by remember { mutableStateOf(false) }
+    var newGroup by remember { mutableStateOf(false) }
+    var scanned by remember { mutableStateOf<String?>(null) }
+    val shown = contacts.filter { q.isBlank() || it.name.contains(q, true) || it.username.contains(q, true) }
+    fun scan() {
+        GmsBarcodeScanning.getClient(ctx).startScan().addOnSuccessListener { code -> code.rawValue?.let { scanned = it; newContact = true } }
+    }
+    FullScreenDialog(onDismiss = onClose, followTheme = true) {
+        Column(Modifier.fillMaxSize().background(C.Bg)) {
+            if (searching) Row(Modifier.fillMaxWidth().statusBarsPadding().height(60.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { searching = false; q = "" }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = C.Text) }
+                Box(Modifier.weight(1f)) {
+                    if (q.isEmpty()) Text("Search name or username…", color = C.Sub, fontSize = 17.sp)
+                    androidx.compose.foundation.text.BasicTextField(q, { q = it }, singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(color = C.Text, fontSize = 17.sp),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(C.Text), modifier = Modifier.fillMaxWidth())
+                }
+            } else TopBar("Select contact", "${contacts.size} contacts", onBack = onClose) {
+                IconButton(onClick = { searching = true }) { Icon(Icons.Default.Search, "Search", tint = C.Text) }
+            }
+            LazyColumn(Modifier.fillMaxSize()) {
+                if (!searching) {
+                    item { ActionRow(Icons.Default.Groups, "New group") { newGroup = true } }
+                    item { ActionRow(Icons.Default.PersonAdd, "New contact", trailing = {
+                        IconButton(onClick = { scan() }) { Icon(Icons.Default.QrCode2, "Scan QR code", tint = C.Text) }
+                    }) { scanned = null; newContact = true } }
+                    item { ActionRow(Icons.Default.QrCodeScanner, "Scan QR code") { scan() } }
+                    item { ActionRow(Icons.Default.Share, "Invite a friend") {
+                        ctx.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(android.content.Intent.EXTRA_TEXT, "Chat with me on SafeChat: " + app.repo.inviteLink()), null))
+                    } }
+                    item {
+                        Text("Contacts on SafeChat", color = C.Sub, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
+                    }
+                }
+                items(shown, key = { it.username }) { c ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onOpen(c.username) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.then(if (c.blocked) Modifier.alpha(0.45f) else Modifier)) { Avatar(c.name, 48.dp, c.avatar) }
+                        Spacer(Modifier.width(16.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(c.name, color = if (c.blocked) C.Sub else C.Text, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (c.blocked) "Blocked" else c.about.ifBlank { "@" + c.username }, color = C.Sub, fontSize = 14.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                fontStyle = if (c.blocked) androidx.compose.ui.text.font.FontStyle.Italic else androidx.compose.ui.text.font.FontStyle.Normal)
+                        }
+                    }
+                }
+                item { Spacer(Modifier.navigationBarsPadding().height(16.dp)) }
+            }
+        }
+    }
+    if (newGroup) NewGroupFlow(onClose = { newGroup = false }) { newGroup = false; onOpen(it) }
+    if (newContact) NewChatDialog(initial = scanned, onDismiss = { newContact = false }, onOpen = { newContact = false; onOpen(it) })
+}
+
+@Composable
+private fun ActionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(48.dp).clip(CircleShape).background(C.Accent), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = C.OnAccent, modifier = Modifier.size(24.dp))
+        }
+        Spacer(Modifier.width(16.dp))
+        Text(title, color = C.Text, fontSize = 17.sp, modifier = Modifier.weight(1f))
+        if (trailing != null) trailing()
     }
 }
 
 /** start a chat: username, invite link, or scan a QR code */
 @Composable
-fun NewChatDialog(onDismiss: () -> Unit, onOpen: (String) -> Unit) {
+fun NewChatDialog(initial: String? = null, onDismiss: () -> Unit, onOpen: (String) -> Unit) {
     val app = App.get()
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var text by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf(initial ?: "") }
+    var joinCode by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
 
@@ -227,6 +369,7 @@ fun NewChatDialog(onDismiss: () -> Unit, onOpen: (String) -> Unit) {
         scope.launch {
             try {
                 val t = input.trim()
+                if (t.contains("/g/")) { joinCode = app.repo.groupCode(t); return@launch }
                 val user = if (t.contains('/') || t.length > 20) app.repo.openInvite(t) else {
                     val u = t.lowercase().removePrefix("@")
                     if (u == app.prefs.username) throw IllegalArgumentException("That's your own username")
@@ -240,9 +383,10 @@ fun NewChatDialog(onDismiss: () -> Unit, onOpen: (String) -> Unit) {
         }
     }
 
+    joinCode?.let { code -> JoinGroupDialog(code, onClose = { joinCode = null }) { joinCode = null; onOpen(it) }; return }
     AlertDialog(
         onDismissRequest = onDismiss, containerColor = C.Surface,
-        title = { Text("New chat") },
+        title = { Text("New contact") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(text, { text = it }, label = { Text("Username or invite link") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -269,10 +413,16 @@ fun NewChatDialog(onDismiss: () -> Unit, onOpen: (String) -> Unit) {
 
 /** pick one or more contacts (forward, new call) */
 @Composable
-fun ContactPicker(title: String, multi: Boolean, confirm: String, onDismiss: () -> Unit, onPick: (List<String>) -> Unit) {
+fun ContactPicker(
+    title: String, multi: Boolean, confirm: String, onDismiss: () -> Unit,
+    exclude: Set<String> = emptySet(), withGroups: Boolean = false, initial: Set<String> = emptySet(), onPick: (List<String>) -> Unit,
+) {
     val app = App.get()
-    val contacts = remember { app.db.contacts() }
-    val picked = remember { mutableStateListOf<String>() }
+    val contacts = remember {
+        val groups = if (withGroups) app.db.groups().filter { !it.left }.mapNotNull { app.db.getContact(it.peer) } else emptyList()
+        (groups + app.db.contacts()).filter { it.username !in exclude }
+    }
+    val picked = remember { mutableStateListOf<String>().apply { addAll(initial) } }
     AlertDialog(
         onDismissRequest = onDismiss, containerColor = C.Surface,
         title = { Text(title) },
@@ -288,16 +438,16 @@ fun ContactPicker(title: String, multi: Boolean, confirm: String, onDismiss: () 
                         }.padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Avatar(c.name, 40.dp, c.avatar)
+                        Avatar(c.name, 40.dp, c.avatar, group = c.username.startsWith("g:"))
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(c.name, color = C.Text, fontSize = 16.sp)
-                            Text("@" + c.username, color = C.Sub, fontSize = 13.sp)
+                            Text(if (c.username.startsWith("g:")) "Group" else "@" + c.username, color = C.Sub, fontSize = 13.sp)
                         }
                         if (multi) Box(
                             Modifier.size(24.dp).clip(CircleShape).background(if (on) C.Accent else Color.Transparent).border(1.5.dp, if (on) C.Accent else C.Sub, CircleShape),
                             contentAlignment = Alignment.Center,
-                        ) { if (on) Icon(Icons.Default.Check, null, tint = Color.Black, modifier = Modifier.size(16.dp)) }
+                        ) { if (on) Icon(Icons.Default.Check, null, tint = C.OnAccent, modifier = Modifier.size(16.dp)) }
                     }
                 }
             }
@@ -317,7 +467,7 @@ private fun ChatActions(c: Db.Chat, onClose: () -> Unit) {
     var confirm by remember { mutableStateOf<String?>(null) } // "block" | "delete"
     val ctx = LocalContext.current
     androidx.compose.ui.window.Dialog(onDismissRequest = onClose) {
-        Column(Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(18.dp)).background(C.Surface)) {
+        Column(Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(18.dp)).background(C.Menu)) {
             Text(c.name, color = C.Sub, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(14.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             HorizontalDivider(thickness = 0.5.dp, color = C.Sep)
             SheetItem(if (c.pinned) "Unpin" else "Pin", Icons.Default.PushPin) {
@@ -326,7 +476,11 @@ private fun ChatActions(c: Db.Chat, onClose: () -> Unit) {
             }
             SheetItem(if (c.muted) "Unmute" else "Mute", Icons.AutoMirrored.Filled.VolumeOff) { app.repo.setMuted(c.peer, !c.muted); onClose() }
             SheetItem(if (c.archived) "Unarchive" else "Archive", Icons.Default.Archive) { app.repo.setArchived(c.peer, !c.archived); onClose() }
-            SheetItem(if (contact?.blocked == true) "Unblock" else "Block", Icons.Default.Block, danger = contact?.blocked != true) {
+            SheetItem(if (c.locked) "Unlock chat" else "Lock chat", Icons.Default.Lock) {
+                askPhoneLock(ctx, if (c.locked) "Unlock chat" else "Lock chat") { app.repo.setLocked(c.peer, !c.locked) }
+                onClose()
+            }
+            if (!c.peer.startsWith("g:")) SheetItem(if (contact?.blocked == true) "Unblock" else "Block", Icons.Default.Block, danger = contact?.blocked != true) {
                 if (contact?.blocked == true) { scope.launch { runCatching { app.repo.block(c.peer, false) } }; onClose() } else confirm = "block"
             }
             SheetItem("Delete chat", Icons.Default.Delete, danger = true, last = true) { confirm = "delete" }

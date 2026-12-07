@@ -3,6 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+// Push wake-ups: put Firebase's google-services.json in this folder (android/app). Without it the app still works.
+if (file("google-services.json").exists()) apply(plugin = "com.google.gms.google-services")
 
 android {
     namespace = "com.shamar.safechat"
@@ -12,8 +14,8 @@ android {
         applicationId = "com.shamar.safechat"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.5.0"
+        versionCode = 16
+        versionName = "0.11.1"
     }
 
     buildTypes {
@@ -54,4 +56,6 @@ dependencies {
     // WebRTC (voice + video calls). Prebuilt Google WebRTC published on Maven Central.
     implementation("io.getstream:stream-webrtc-android:1.3.+")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging")
 }

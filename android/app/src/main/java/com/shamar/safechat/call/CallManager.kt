@@ -60,6 +60,20 @@ object CallManager {
     )
 
     val state = MutableStateFlow<State?>(null)
+
+    /** a second call while I'm on a call (call waiting) */
+    data class Waiting(val from: String, val id: String, val video: Boolean, val name: String, val offer: JSONObject)
+    val waiting = MutableStateFlow<Waiting?>(null)
+    private var waitJob: Job? = null
+
+    /** sharing my screen instead of the camera */
+    val sharing = MutableStateFlow(false)
+    private var videoSender: org.webrtc.RtpSender? = null
+    private var screenCap: org.webrtc.ScreenCapturerAndroid? = null
+    private var screenSource: VideoSource? = null
+    private var screenTrack: VideoTrack? = null
+    private var screenHelper: SurfaceTextureHelper? = null
+    @Volatile private var pendingScreen: android.content.Intent? = null
     val localVideo = MutableStateFlow<VideoTrack?>(null)
     val remoteVideo = MutableStateFlow<VideoTrack?>(null)
     var egl: EglBase? = null; private set
@@ -88,6 +102,11 @@ object CallManager {
 
     private fun update(f: (State) -> State) { state.value?.let { state.value = f(it) } }
     private fun active() = state.value?.let { it.phase != Phase.ENDED } == true
+
+    // shared with group calls
+    internal fun sharedFactory(app: App): PeerConnectionFactory { this.app = app; ensureFactory(); return factory!! }
+    internal suspend fun sharedIce(app: App): List<PeerConnection.IceServer> { this.app = app; return iceServers() }
+    fun busy() = active()
 
     // ================= public API =================
 
@@ -160,14 +179,107 @@ object CallManager {
 
     fun flipCamera() { capturer?.switchCamera(null) }
 
+    fun declineWaiting() {
+        val w = waiting.value ?: return
+        waiting.value = null; waitJob?.cancel()
+        scope.launch { app.repo.sendSignal(w.from, JSONObject().put("type", "reject").put("callId", w.id)) }
+        logCall(Db.Call(w.id, w.from, false, w.video, System.currentTimeMillis(), 0, "declined"))
+    }
+
+    /** hang up this call and pick up the waiting one */
+    fun acceptWaiting() {
+        val w = waiting.value ?: return
+        waiting.value = null; waitJob?.cancel()
+        hangup()
+        scope.launch {
+            delay(1500) // let the old call finish cleaning up
+            incoming(w.from, w.id, w.offer)
+            delay(200)
+            accept()
+        }
+    }
+
+    // ---------------- screen sharing (video calls) ----------------
+
+    /** step 1: the user allowed screen capture; the call service must run as "media projection" first */
+    fun requestScreen(app: App, data: android.content.Intent) {
+        this.app = app
+        if (state.value?.video != true || pc == null) return
+        pendingScreen = data
+        CallService.start(app, true, incoming = false, screen = true)
+    }
+
+    /** step 2: called by CallService once it is in the foreground */
+    internal fun onScreenServiceReady() {
+        val data = pendingScreen ?: return
+        pendingScreen = null
+        scope.launch(Dispatchers.Main) { runCatching { startScreen(data) }.onFailure { stopScreen() } }
+    }
+
+    private fun startScreen(data: android.content.Intent) {
+        val f = factory ?: return
+        val p = pc ?: return
+        val cap = org.webrtc.ScreenCapturerAndroid(data, object : android.media.projection.MediaProjection.Callback() {
+            override fun onStop() { scope.launch(Dispatchers.Main) { stopScreen() } }
+        })
+        screenHelper = SurfaceTextureHelper.create("screen", egl!!.eglBaseContext)
+        screenSource = f.createVideoSource(true)
+        cap.initialize(screenHelper, app, screenSource!!.capturerObserver)
+        val dm = app.resources.displayMetrics
+        cap.startCapture(dm.widthPixels / 2, dm.heightPixels / 2, 15)
+        screenCap = cap
+        screenTrack = f.createVideoTrack("screen0", screenSource)
+        val sender = videoSender ?: p.senders.firstOrNull { it.track()?.kind() == "video" }
+        sender?.setTrack(screenTrack, false)
+        localVideo.value = screenTrack
+        sharing.value = true
+        signal("cam") { put("on", true) }
+    }
+
+    fun stopScreen() {
+        if (!sharing.value && screenCap == null) return
+        runCatching { screenCap?.stopCapture() }; screenCap?.dispose(); screenCap = null
+        val sender = videoSender ?: pc?.senders?.firstOrNull { it.track()?.kind() == "video" }
+        runCatching { sender?.setTrack(videoTrack, false) }
+        screenTrack = null; screenSource?.dispose(); screenSource = null
+        screenHelper?.dispose(); screenHelper = null
+        if (videoTrack != null) localVideo.value = videoTrack
+        sharing.value = false
+        val camOn = state.value?.camOn == true
+        signal("cam") { put("on", camOn) }
+    }
+
     // ================= signalling in =================
 
     fun onSignal(app: App, from: String, j: JSONObject) {
         this.app = app
         val type = j.optString("type"); val id = j.optString("callId")
         val s = state.value
+        if (type == "end" && waiting.value?.id == id && waiting.value?.from == from) {
+            val w = waiting.value!!
+            waiting.value = null; waitJob?.cancel()
+            logCall(Db.Call(w.id, w.from, false, w.video, System.currentTimeMillis(), 0, "missed"))
+            app.notifier.message(w.from, w.name, if (w.video) "Missed video call" else "Missed voice call")
+            return
+        }
         if (type == "offer" && !j.optBoolean("restart")) {
-            if (s != null && s.id != id && active()) { // already in a call
+            if (s != null && s.id != id && active() && waiting.value == null && s.phase != Phase.RINGING_IN && !GroupCall.active()) {
+                // call waiting: beep, show "End & accept" / "Decline"
+                val c = app.db.getContact(from)
+                waiting.value = Waiting(from, id, j.optBoolean("video"), c?.name ?: from, j)
+                runCatching { android.media.ToneGenerator(android.media.AudioManager.STREAM_VOICE_CALL, 70).startTone(android.media.ToneGenerator.TONE_SUP_CALL_WAITING, 1600) }
+                scope.launch { app.repo.sendSignal(from, JSONObject().put("type", "ringing").put("callId", id)) }
+                waitJob = scope.launch {
+                    delay(45_000)
+                    if (waiting.value?.id == id) {
+                        waiting.value = null
+                        app.repo.sendSignal(from, JSONObject().put("type", "busy").put("callId", id))
+                        logCall(Db.Call(id, from, false, j.optBoolean("video"), System.currentTimeMillis(), 0, "missed"))
+                    }
+                }
+                return
+            }
+            if ((s != null && s.id != id && active()) || GroupCall.active()) { // already in a call
                 scope.launch { app.repo.sendSignal(from, JSONObject().put("type", "busy").put("callId", id)) }
                 logCall(Db.Call(id, from, false, j.optBoolean("video"), System.currentTimeMillis(), 0, "missed"))
                 return
@@ -297,7 +409,7 @@ object CallManager {
         cap.startCapture(1280, 720, 30)
         capturer = cap
         videoTrack = f.createVideoTrack("video0", videoSource).also {
-            pc!!.addTrack(it, listOf("s0"))
+            videoSender = pc!!.addTrack(it, listOf("s0"))
             localVideo.value = it
         }
     }
@@ -475,6 +587,9 @@ object CallManager {
     }
 
     private fun releaseMedia() {
+        runCatching { screenCap?.stopCapture() }; screenCap?.dispose(); screenCap = null
+        screenTrack = null; screenSource?.dispose(); screenSource = null; screenHelper?.dispose(); screenHelper = null
+        sharing.value = false; videoSender = null
         netCallback?.let { runCatching { (app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it) } }
         netCallback = null
         runCatching { capturer?.stopCapture() }; capturer?.dispose(); capturer = null

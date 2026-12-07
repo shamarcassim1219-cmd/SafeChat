@@ -2,6 +2,22 @@
 
 End-to-end encrypted chat + photos, auto server switching ekka.
 
+## v0.6 aluth dewal
+- Files (PDF, docs, zip…) + videos yawanna puluwan (max 25 MB), tap karala download / open
+- Chat eka athule search (contact info → Search), Chats tab eke search eken messages hoyanna
+- Star messages (long-press → Star), Settings → Starred messages
+- Link previews, emoji panel, emoji witharak nam loku emoji
+- Push wake-up (Firebase) — app eka close karath messages / calls enawa
+
+## Push (Firebase, free) — setup
+1. https://console.firebase.google.com → Add project → Android app → package `com.shamar.safechat`
+2. `google-services.json` download karala `android/app/` folder ekata dala GitHub ekata push karanna
+3. Project settings → Service accounts → Generate new private key → JSON eka
+4. E JSON eka Termux phone eke `~/safechat-data/firebase.json` widihata dala server eka restart karanna
+   (log eke `(push on)` penawa)
+
+Firebase nathuwath app eka vada — background service eken.
+
 ## v0.3 aluth dewal
 
 - **iOS style UI** eka okkoma screens valata (tab bar: Status · Calls · Chats · Settings)

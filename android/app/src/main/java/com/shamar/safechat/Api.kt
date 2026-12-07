@@ -89,6 +89,27 @@ class Api(private val http: OkHttpClient) {
         call(Request.Builder().url("$base/api/avatar/$username").header("Authorization", "Bearer $token").build())
     }
 
+    /** Firebase push token for wake-ups ("" = stop). [auth] overrides the saved session (used on logout). */
+    suspend fun push(fcmToken: String, auth: String? = null) = withContext(Dispatchers.IO) {
+        JSONObject(String(call(Request.Builder().url("$base/api/push").header("Authorization", "Bearer ${auth ?: token}")
+            .post(JSONObject().put("token", fcmToken).toString().toRequestBody(json)).build())))
+    }
+
+    // ---- groups ----
+    suspend fun groups() = req("GET", "/api/groups")
+    suspend fun group(id: String): JSONObject? = try { req("GET", "/api/groups/$id") } catch (e: ApiError) { if (e.code == 404) null else throw e }
+    suspend fun createGroup(name: String, members: List<String>) =
+        req("POST", "/api/groups", JSONObject().put("name", name).put("members", org.json.JSONArray(members)))
+    suspend fun editGroup(id: String, name: String? = null, desc: String? = null) =
+        req("POST", "/api/groups/$id", JSONObject().apply { if (name != null) put("name", name); if (desc != null) put("desc", desc) })
+    suspend fun groupAdd(id: String, users: List<String>) = req("POST", "/api/groups/$id/add", JSONObject().put("users", org.json.JSONArray(users)))
+    suspend fun groupRemove(id: String, user: String) = req("POST", "/api/groups/$id/remove", JSONObject().put("user", user))
+    suspend fun groupAdmin(id: String, user: String, on: Boolean) = req("POST", "/api/groups/$id/admin", JSONObject().put("user", user).put("on", on))
+    suspend fun groupLeave(id: String) = req("POST", "/api/groups/$id/leave", JSONObject())
+    suspend fun groupInviteReset(id: String) = req("POST", "/api/groups/$id/invite", JSONObject())
+    suspend fun groupPreview(code: String) = req("GET", "/api/groups/join/$code")
+    suspend fun groupJoin(code: String) = req("POST", "/api/groups/join/$code", JSONObject())
+
     // ---- media ----
     suspend fun upload(data: ByteArray): String = withContext(Dispatchers.IO) {
         JSONObject(String(call(Request.Builder().url("$base/api/media").header("Authorization", "Bearer $token")

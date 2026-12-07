@@ -2,6 +2,8 @@ package com.shamar.safechat
 
 import android.app.Application
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
@@ -15,10 +17,22 @@ class App : Application() {
     lateinit var relay: Relay
 
     /** screenshot blocking on/off (MainActivity watches this) */
-    val secure by lazy { kotlinx.coroutines.flow.MutableStateFlow(prefs.secureScreen) }
+    val secure by lazy { kotlinx.coroutines.flow.MutableStateFlow(false) }
 
     /** username of the chat that is open on screen (no notification for it) */
     @Volatile var openChat: String? = null
+
+    /** message to scroll to when a chat opens (from search / starred) */
+    @Volatile var jumpTo: String? = null
+
+    /** locked chats stay open for a minute after fingerprint / PIN */
+    @Volatile var lockedChatsOpenUntil = 0L
+
+    /** open this chat (from a contact card etc.) */
+    val navigate = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    // chat wallpaper: "" = default, "#RRGGBB" colour, or a file path
+    var wallpaper by androidx.compose.runtime.mutableStateOf("")
 
     val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -38,6 +52,7 @@ class App : Application() {
         notifier = Notifier(this)
         repo = Repo(this)
         relay = Relay(this)
+        wallpaper = prefs.wallpaper
     }
 
     companion object {
@@ -80,6 +95,18 @@ class Prefs(ctx: Context) {
     var relayCalls: Boolean
         get() = sp.getBoolean("relayCalls", false)
         set(v) = sp.edit().putBoolean("relayCalls", v).apply()
+
+    /** status privacy: 0 my contacts, 1 my contacts except…, 2 only share with… */
+    var statusMode: Int
+        get() = sp.getInt("statusMode", 0)
+        set(v) = sp.edit().putInt("statusMode", v).apply()
+    var statusList: Set<String>
+        get() = sp.getStringSet("statusList", emptySet()) ?: emptySet()
+        set(v) = sp.edit().putStringSet("statusList", v).apply()
+
+    var wallpaper: String
+        get() = sp.getString("wallpaper", "") ?: ""
+        set(v) = sp.edit().putString("wallpaper", v).apply()
 
     fun clear() = sp.edit().clear().apply()
 }
