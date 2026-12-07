@@ -168,6 +168,7 @@ async function verifyGoogle(idToken) {
 }
 
 const resetCodes = new Map(); // email -> {hash, exp, tries}
+const signupCodes = new Map(); // email -> {hash, exp, tries}
 async function sendMail(to, subject, text) {
   if (!RESEND_API_KEY) { console.log(`[mail to ${to}] ${subject}: ${text}`); return; }
   const r = await fetch('https://api.resend.com/emails', {
@@ -211,6 +212,22 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { valid: USERNAME_RE.test(u), available: USERNAME_RE.test(u) && !users[u] });
     }
 
+    // step 1 of sign-up: email a 6-digit code (the account is only created with that code)
+    if (p === '/api/signup/start' && req.method === 'POST') {
+      if (limited('code:' + ip, 8, 3600e3)) throw new HttpError(429, 'Too many codes requested, try later');
+      const b = await readJson(req);
+      const email = String(b.email || '').trim().toLowerCase();
+      if (!EMAIL_RE.test(email)) throw new HttpError(400, 'Enter a valid email');
+      if (emailIndex.has(email)) throw new HttpError(409, 'An account with this email already exists');
+      const u = String(b.username || '').toLowerCase();
+      if (u && (!USERNAME_RE.test(u) || users[u])) throw new HttpError(409, 'Username is taken');
+      const code = String(crypto.randomInt(0, 1e6)).padStart(6, '0');
+      signupCodes.set(email, { hash: sha256(code), exp: Date.now() + 15 * 60e3, tries: 0 });
+      await sendMail(email, 'Your SafeChat verification code', `Your SafeChat verification code is ${code}\nIt expires in 15 minutes. If you didn't try to create an account, ignore this email.`);
+      return send(res, 200, { ok: true });
+    }
+
+    // step 2: create the account with the emailed code
     if (p === '/api/signup' && req.method === 'POST') {
       if (limited('reg:' + ip, 10, 3600e3)) throw new HttpError(429, 'Too many sign-ups, try later');
       const b = await readJson(req);
@@ -218,8 +235,12 @@ const server = http.createServer(async (req, res) => {
       if (!EMAIL_RE.test(email)) throw new HttpError(400, 'Enter a valid email');
       if (String(b.password || '').length < 8) throw new HttpError(400, 'Password must be at least 8 characters');
       if (emailIndex.has(email)) throw new HttpError(409, 'An account with this email already exists');
+      const sc = signupCodes.get(email);
+      if (!sc || sc.exp < Date.now() || sc.tries >= 5) throw new HttpError(400, 'Code expired, request a new one');
+      if (sha256(String(b.code || '')) !== sc.hash) { sc.tries++; throw new HttpError(400, 'Wrong code'); }
       const { salt, hash } = hashPassword(String(b.password));
-      const u = createUser(b, { email, salt, passHash: hash });
+      const u = createUser({ ...b, private: false }, { email, salt, passHash: hash });
+      signupCodes.delete(email);
       return send(res, 200, { token: newSession(u), profile: myProfile(u) });
     }
 
@@ -245,7 +266,7 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { token: newSession(u), profile: myProfile(u) });
       }
       if (!b.username) throw new HttpError(404, 'Choose a username', { needUsername: true, email: g.email, name: g.name });
-      u = createUser({ ...b, name: b.name || g.name }, { email: g.email, googleSub: g.sub });
+      u = createUser({ ...b, private: false, name: b.name || g.name }, { email: g.email, googleSub: g.sub });
       return send(res, 200, { token: newSession(u), profile: myProfile(u) });
     }
 

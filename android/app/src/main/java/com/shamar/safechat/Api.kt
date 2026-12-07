@@ -49,16 +49,18 @@ class Api(private val http: OkHttpClient) {
 
     // ---- auth ----
     suspend fun checkUsername(u: String) = req("GET", "/api/check?u=$u", auth = false)
-    suspend fun signup(email: String, password: String, username: String, name: String, private: Boolean) =
-        req("POST", "/api/signup", keys().put("email", email).put("password", password).put("username", username)
-            .put("name", name).put("private", private), auth = false)
+    /** step 1: server emails a 6-digit code */
+    suspend fun signupStart(email: String, username: String) =
+        req("POST", "/api/signup/start", JSONObject().put("email", email).put("username", username), auth = false)
+    /** step 2: create the account with that code */
+    suspend fun signup(email: String, code: String, password: String, username: String, name: String) =
+        req("POST", "/api/signup", keys().put("email", email).put("code", code).put("password", password).put("username", username)
+            .put("name", name), auth = false)
     suspend fun login(email: String, password: String) =
         req("POST", "/api/login", keys().put("email", email).put("password", password), auth = false)
     /** throws ApiError(404) with body.needUsername when this Google account is new */
-    suspend fun google(idToken: String, username: String? = null, private: Boolean = false) =
-        req("POST", "/api/google", keys().put("idToken", idToken).apply {
-            if (username != null) put("username", username).put("private", private)
-        }, auth = false)
+    suspend fun google(idToken: String, username: String? = null) =
+        req("POST", "/api/google", keys().put("idToken", idToken).apply { if (username != null) put("username", username) }, auth = false)
     suspend fun forgot(email: String) = req("POST", "/api/forgot", JSONObject().put("email", email), auth = false)
     suspend fun reset(email: String, code: String, password: String) =
         req("POST", "/api/reset", JSONObject().put("email", email).put("code", code).put("password", password), auth = false)

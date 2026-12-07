@@ -47,7 +47,7 @@ Block venna amaru networks valata: venama IP ekak thiyena VPS ekaka coturn eka *
 ## v0.2 (Stage A) aluth dewal
 
 - Login: email + password, **Continue with Google**, **Forgot password** (email eken 6-digit code ekak)
-- Sign up: username (available da kiyala live check), **Public / Private** account
+- Sign up: username (available da kiyala live check) + **email verification code** (code eka dammama vitharai account eka hadenne). Public / Private eka Settings eken
 - Private nam search eke penne naha. Invite link / QR code eken vitharai add venna puluvan
 - Settings: profile photo, name, about, private toggle, last seen show/hide, invite link + QR (share / copy / reset), log out, **delete account**
 - Server list eka app eke penne naha. `Config.kt` eke danna; app eka silent vidiyata vegavathma ekata connect venava

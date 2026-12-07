@@ -17,6 +17,13 @@ function ws(token) {
   s.j = (o) => s.send(JSON.stringify(o));
   return new Promise((res, rej) => { s.onopen = () => res(s); s.onerror = rej; });
 }
+// the server prints codes to its log when no mail key is set; the test reads that log
+const fs = require('fs');
+async function codeFor(email) {
+  await sleep(100);
+  const lines = fs.readFileSync(process.env.LOG || '/tmp/srv.log', 'utf8').split('\n').filter((l) => l.includes('[mail to ' + email + ']'));
+  return lines.at(-1).match(/(\d{6})/)[1];
+}
 const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exit(1); } console.log('ok  ', m); };
 
 (async () => {
@@ -26,14 +33,24 @@ const assert = (c, m) => { if (!c) { console.error('FAIL', m); process.exit(1); 
   let [s, r] = await req('GET', '/api/check?u=' + a);
   assert(r.available, 'username available');
   [s, r] = await req('POST', '/api/signup', { email: ea, password: 'password1', username: a, name: 'Alice', encKey: KEY, signKey: KEY });
-  assert(s === 200 && r.token && r.profile.inviteCode, 'signup A (public)');
+  assert(s === 400, 'signup without email code rejected');
+  [s] = await req('POST', '/api/signup/start', { email: ea, username: a });
+  assert(s === 200, 'verification code sent');
+  [s] = await req('POST', '/api/signup', { email: ea, code: '000000x', password: 'password1', username: a, encKey: KEY, signKey: KEY });
+  assert(s === 400, 'wrong code rejected');
+  [s, r] = await req('POST', '/api/signup', { email: ea, code: await codeFor(ea), password: 'password1', username: a, name: 'Alice', encKey: KEY, signKey: KEY });
+  assert(s === 200 && r.token && r.profile.inviteCode && !r.profile.private, 'signup A with code (public by default)');
   let ta = r.token;
-  [s] = await req('POST', '/api/signup', { email: 'x' + ea, password: 'password1', username: a, encKey: KEY, signKey: KEY });
+  [s] = await req('POST', '/api/signup/start', { email: 'x' + ea, username: a });
   assert(s === 409, 'duplicate username rejected');
-  [s, r] = await req('POST', '/api/signup', { email: eb, password: 'password2', username: b, name: 'Bob', private: true, encKey: KEY, signKey: KEY });
-  assert(s === 200 && r.profile.private, 'signup B (private)');
+  await req('POST', '/api/signup/start', { email: eb });
+  [s, r] = await req('POST', '/api/signup', { email: eb, code: await codeFor(eb), password: 'password2', username: b, name: 'Bob', private: true, encKey: KEY, signKey: KEY });
+  assert(s === 200 && !r.profile.private, 'signup ignores privacy (set later in settings)');
   const tb = r.token, invite = r.profile.inviteCode;
-  [s, r] = await req('POST', '/api/signup', { email: c + '@t.com', password: 'password3', username: c, encKey: KEY, signKey: KEY });
+  [s, r] = await req('POST', '/api/profile', { private: true }, tb);
+  assert(r.private, 'B goes private in settings');
+  await req('POST', '/api/signup/start', { email: c + '@t.com' });
+  [s, r] = await req('POST', '/api/signup', { email: c + '@t.com', code: await codeFor(c + '@t.com'), password: 'password3', username: c, encKey: KEY, signKey: KEY });
   const tc = r.token;
 
   [s] = await req('POST', '/api/login', { email: ea, password: 'nope', encKey: KEY, signKey: KEY });

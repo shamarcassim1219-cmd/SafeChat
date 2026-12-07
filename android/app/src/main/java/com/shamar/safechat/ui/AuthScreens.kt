@@ -406,38 +406,6 @@ private fun rememberAvailability(username: String): Boolean? {
 }
 
 @Composable
-private fun PrivacyChooser(private: Boolean, onChange: (Boolean) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Who can find you?", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = H.Label)
-        PrivacyOption(Icons.Default.Public, "Public", "Anyone can find you by your username.", !private) { onChange(false) }
-        PrivacyOption(Icons.Default.Lock, "Private", "Hidden from search. People add you with your invite link or QR code.", private) { onChange(true) }
-    }
-}
-
-@Composable
-private fun PrivacyOption(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, sub: String, selected: Boolean, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-            .background(if (selected) H.Field else Color.White)
-            .clickable(onClick = onClick)
-            .then(if (selected) Modifier else Modifier.background(Color(0xFFF9FAFB)))
-            .padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, tint = if (selected) H.Bubble else H.Muted)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, fontWeight = FontWeight.SemiBold, color = H.Ink)
-            Text(sub, fontSize = 13.sp, color = H.Muted)
-        }
-        Box(
-            Modifier.size(22.dp).clip(CircleShape).background(if (selected) H.Bubble else Color(0xFFD1D5DB)),
-            contentAlignment = Alignment.Center,
-        ) { Box(Modifier.size(if (selected) 8.dp else 16.dp).clip(CircleShape).background(Color.White)) }
-    }
-}
-
-@Composable
 private fun SignupScreen(onBack: () -> Unit, onSignedIn: () -> Unit) {
     val app = App.get()
     val scope = rememberCoroutineScope()
@@ -445,29 +413,55 @@ private fun SignupScreen(onBack: () -> Unit, onSignedIn: () -> Unit) {
     var pass by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
-    var private by remember { mutableStateOf(false) }
+    var code by remember { mutableStateOf("") }
+    var codeSent by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var info by remember { mutableStateOf<String?>(null) }
     val available = rememberAvailability(username)
 
-    HeroPage(header = { SmallHeader("Create account", "Takes less than a minute.", onBack) }) {
-        HeroField("Your name", name, { name = it.take(40) }, "Name shown to your contacts")
-        UsernameField(username, { username = it }, available)
-        HeroField("Email", email, { email = it.trim() }, "you@example.com", keyboard = KeyboardType.Email)
-        HeroField("Password", pass, { pass = it }, "At least 8 characters", password = true)
-        PrivacyChooser(private) { private = it }
-        ErrorText(error)
-        PrimaryButton("Create account", busy, enabled = username.length >= 3 && available != false && email.contains('@') && pass.length >= 8) {
-            busy = true; error = null
-            scope.launch {
-                try {
-                    if (!app.relay.ensureServer()) throw java.io.IOException()
-                    app.repo.signedIn(app.api.signup(email, pass, username, name.ifBlank { username }, private)); onSignedIn()
-                } catch (e: Exception) { error = errorOf(e) } finally { busy = false }
-            }
+    fun sendCode() {
+        busy = true; error = null; info = null
+        scope.launch {
+            try {
+                if (!app.relay.ensureServer()) throw java.io.IOException()
+                app.api.signupStart(email, username)
+                codeSent = true; code = ""; info = "We sent a 6-digit code to $email"
+            } catch (e: Exception) { error = errorOf(e) } finally { busy = false }
         }
-        Text("Your messages, photos, statuses and calls are end-to-end encrypted. Your email is never shown to anyone.",
-            fontSize = 12.sp, color = H.Muted)
+    }
+
+    if (!codeSent) {
+        HeroPage(header = { SmallHeader("Create account", "Takes less than a minute.", onBack) }) {
+            HeroField("Your name", name, { name = it.take(40) }, "Name shown to your contacts")
+            UsernameField(username, { username = it }, available)
+            HeroField("Email", email, { email = it.trim() }, "you@example.com", keyboard = KeyboardType.Email)
+            HeroField("Password", pass, { pass = it }, "At least 8 characters", password = true)
+            ErrorText(error)
+            PrimaryButton("Continue", busy, enabled = username.length >= 3 && available != false && email.contains('@') && pass.length >= 8) { sendCode() }
+            Text("We'll email you a code to confirm it's really you. Your email is never shown to anyone.", fontSize = 12.sp, color = H.Muted)
+        }
+    } else {
+        HeroPage(header = { SmallHeader("Verify your email", "Enter the code we emailed you.", onBack = { codeSent = false; error = null }) }) {
+            info?.let { Text(it, color = H.Ok, fontSize = 14.sp) }
+            HeroField("Verification code", code, { code = it.filter(Char::isDigit).take(6) }, "6-digit code", keyboard = KeyboardType.Number)
+            ErrorText(error)
+            PrimaryButton("Create account", busy, enabled = code.length == 6) {
+                busy = true; error = null
+                scope.launch {
+                    try {
+                        app.repo.signedIn(app.api.signup(email, code, pass, username, name.ifBlank { username })); onSignedIn()
+                    } catch (e: Exception) { error = errorOf(e) } finally { busy = false }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Send a new code", color = H.Link, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable(enabled = !busy) { sendCode() }.padding(4.dp))
+                Text("Change email", color = H.Link, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable { codeSent = false; error = null }.padding(4.dp))
+            }
+            Text("Can't find it? Check your spam folder. The code works for 15 minutes.", fontSize = 12.sp, color = H.Muted)
+        }
     }
 }
 
@@ -476,19 +470,18 @@ private fun GoogleUsernameScreen(idToken: String, googleName: String, onBack: ()
     val app = App.get()
     val scope = rememberCoroutineScope()
     var username by remember { mutableStateOf("") }
-    var private by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val available = rememberAvailability(username)
 
     HeroPage(header = { SmallHeader("Pick a username", if (googleName.isNotBlank()) "Hi $googleName! One last step." else "One last step.", onBack) }) {
         UsernameField(username, { username = it }, available)
-        PrivacyChooser(private) { private = it }
+        Text("You can make your account private later in Settings.", fontSize = 12.sp, color = H.Muted)
         ErrorText(error)
         PrimaryButton("Continue", busy, enabled = username.length >= 3 && available != false) {
             busy = true; error = null
             scope.launch {
-                try { app.repo.signedIn(app.api.google(idToken, username, private)); onSignedIn() }
+                try { app.repo.signedIn(app.api.google(idToken, username)); onSignedIn() }
                 catch (e: Exception) { error = errorOf(e) } finally { busy = false }
             }
         }
