@@ -1,6 +1,20 @@
 package com.shamar.safechat.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import com.shamar.safechat.durText
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Mic
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.core.content.ContextCompat
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import android.content.pm.PackageManager
+import android.Manifest
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -115,6 +129,14 @@ fun ChatScreen(peer: String, onBack: () -> Unit) {
     var showSafety by remember { mutableStateOf(false) }
     var viewer by remember { mutableStateOf<String?>(null) }
     val name = contact?.name ?: peer
+    val scope = rememberCoroutineScope()
+    val recorder = remember { com.shamar.safechat.VoiceRecorder(ctx) }
+    var recording by remember { mutableStateOf(false) }
+    var recMs by remember { mutableStateOf(0L) }
+    fun startRec() { com.shamar.safechat.VoicePlayer.stop(); if (recorder.start()) recording = true }
+    val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) startRec() }
+    LaunchedEffect(recording) { while (recording) { recMs = recorder.elapsedMs; delay(200) } }
+    DisposableEffect(Unit) { onDispose { recorder.cancel(); com.shamar.safechat.VoicePlayer.stop() } }
 
     DisposableEffect(peer) {
         app.openChat = peer
@@ -177,7 +199,33 @@ fun ChatScreen(peer: String, onBack: () -> Unit) {
         }
 
         // ---------- input ----------
-        Row(
+        if (contact?.blocked == true) {
+            Row(
+                Modifier.fillMaxWidth().background(C.Bar).navigationBarsPadding().padding(14.dp),
+                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("You blocked this contact.", color = C.Sub, fontSize = 15.sp)
+                TextButton(onClick = { scope.launch { runCatching { app.repo.block(peer, false) } } }) { Text("Unblock", color = C.Blue) }
+            }
+        } else if (recording) {
+            Row(
+                Modifier.fillMaxWidth().background(C.Bar).navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { recorder.cancel(); recording = false }) { Icon(Icons.Default.Delete, "Cancel recording", tint = C.Danger) }
+                Box(Modifier.size(10.dp).clip(CircleShape).background(C.Danger))
+                Spacer(Modifier.width(8.dp))
+                Text(durText(recMs), color = C.Text, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                IconButton(onClick = {
+                    recording = false
+                    recorder.stop()?.let { (f, d) -> app.repo.sendVoice(peer, f, d) }
+                }) {
+                    Box(Modifier.size(38.dp).clip(CircleShape).background(C.Accent), contentAlignment = Alignment.Center) {
+                        Icon(Icons.AutoMirrored.Filled.Send, "Send voice message", tint = Color.Black, modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
+        } else Row(
             Modifier.fillMaxWidth().background(C.Bar).navigationBarsPadding().padding(horizontal = 6.dp, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
@@ -195,6 +243,10 @@ fun ChatScreen(peer: String, onBack: () -> Unit) {
             }
             if (text.isBlank()) {
                 IconButton(onClick = pick) { Icon(Icons.Default.CameraAlt, "Send photo", tint = C.Blue, modifier = Modifier.size(25.dp)) }
+                IconButton(onClick = {
+                    if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startRec()
+                    else micPerm.launch(Manifest.permission.RECORD_AUDIO)
+                }) { Icon(Icons.Default.Mic, "Record voice message", tint = C.Blue, modifier = Modifier.size(25.dp)) }
             } else {
                 IconButton(onClick = {
                     app.repo.sendText(peer, text.trim(), replyTo); text = ""; replyTo = null
@@ -221,7 +273,7 @@ fun ChatScreen(peer: String, onBack: () -> Unit) {
             app.repo.forward(m, peers); forward = null
         }
     }
-    if (showSafety && contact != null) SafetyDialog(contact) { showSafety = false }
+    if (showSafety && contact != null) ContactInfo(contact) { showSafety = false }
     viewer?.let { path ->
         Dialog(onDismissRequest = { viewer = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Box(Modifier.fillMaxSize().background(Color.Black).clickable { viewer = null }, contentAlignment = Alignment.Center) {
@@ -307,6 +359,7 @@ private fun Bubble(m: Db.Msg, peerName: String, onImage: (String) -> Unit, onRet
                         CircularProgressIndicator(Modifier.size(26.dp), color = C.Accent, strokeWidth = 2.dp)
                     }
                 }
+                "voice" -> VoiceBubble(m)
                 "deleted" -> Row(Modifier.padding(start = 12.dp, end = 10.dp, top = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Block, null, tint = C.Sub, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(5.dp))
@@ -434,5 +487,98 @@ private fun SafetyDialog(c: Db.Contact, onClose: () -> Unit) {
             }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("Close", color = C.Blue) } },
+    )
+}
+
+@Composable
+private fun VoiceBubble(m: Db.Msg) {
+    val app = App.get()
+    val playing by com.shamar.safechat.VoicePlayer.playing.collectAsState()
+    val progress by com.shamar.safechat.VoicePlayer.progress.collectAsState()
+    val isMe = playing == m.id
+    val dur = m.body.toLongOrNull() ?: 0
+    if (m.media == null) LaunchedEffect(m.id) { app.repo.fetchMedia(m.id) }
+    Row(Modifier.width(240.dp).padding(start = 8.dp, end = 10.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(
+            onClick = { m.media?.let { com.shamar.safechat.VoicePlayer.toggle(m.id, it) } },
+            enabled = m.media != null,
+            modifier = Modifier.size(38.dp).clip(CircleShape).background(if (m.out) Color.White.copy(alpha = 0.18f) else C.Accent),
+        ) {
+            if (m.media == null) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+            else Icon(if (isMe) Icons.Default.Pause else Icons.Default.PlayArrow, if (isMe) "Pause" else "Play",
+                tint = if (m.out) Color.White else Color.Black)
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.25f))) {
+                Box(Modifier.fillMaxWidth(if (isMe) progress else 0f).height(4.dp).background(if (m.out) Color.White else C.Accent))
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(durText(if (isMe) (dur * progress).toLong() else dur), color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+        }
+    }
+}
+
+/** tap on the name in the chat header: disappearing messages, mute, block, safety number */
+@Composable
+private fun ContactInfo(c: Db.Contact, onClose: () -> Unit) {
+    val app = App.get()
+    val scope = rememberCoroutineScope()
+    var showNumber by remember { mutableStateOf(false) }
+    var pickTimer by remember { mutableStateOf(false) }
+    var confirmBlock by remember { mutableStateOf(false) }
+    val sw = androidx.compose.material3.SwitchDefaults.colors(checkedTrackColor = C.Accent, checkedThumbColor = Color.White)
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(C.Surface).padding(vertical = 18.dp)) {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Avatar(c.name, 84.dp, c.avatar)
+                Text(c.name, color = C.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
+                Text("@" + c.username, color = C.Sub, fontSize = 14.sp)
+                if (c.about.isNotBlank()) Text(c.about, color = C.Sub, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp, start = 20.dp, end = 20.dp), textAlign = TextAlign.Center)
+            }
+            Spacer(Modifier.height(14.dp))
+            IosGroup {
+                IosRow("Disappearing messages", Icons.Default.Timer, Color(0xFF5856D6),
+                    value = when { c.ephemeral >= 7 * 86400 -> "7 days"; c.ephemeral > 0 -> "24 hours"; else -> "Off" }) { pickTimer = true }
+                IosRow("Mute", Icons.AutoMirrored.Filled.VolumeOff, Color(0xFFFF9F0A), chevron = false, trailing = {
+                    androidx.compose.material3.Switch(c.muted, { app.repo.setMuted(c.username, it) }, colors = sw)
+                })
+                IosRow(if (c.verified) "Verified ✓" else "Safety number", Icons.Default.VerifiedUser, C.Accent) { showNumber = !showNumber }
+                if (showNumber) {
+                    val number = remember(c) { Crypto.safetyNumber(app.prefs.username ?: "", Crypto.myEncKey(), Crypto.mySignKey(), c.username, c.encKey, c.signKey) }
+                    Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(number, fontFamily = FontFamily.Monospace, fontSize = 16.sp, color = C.Text, lineHeight = 25.sp)
+                        TextButton(onClick = { app.repo.verify(c.username, !c.verified) }) {
+                            Text(if (c.verified) "Unverify" else "Mark as verified", color = C.Blue)
+                        }
+                    }
+                }
+                IosRow(if (c.blocked) "Unblock" else "Block ${c.name}", Icons.Default.Block, C.Danger, danger = !c.blocked, last = true) {
+                    if (c.blocked) scope.launch { runCatching { app.repo.block(c.username, false) } } else confirmBlock = true
+                }
+            }
+        }
+    }
+    if (pickTimer) AlertDialog(
+        onDismissRequest = { pickTimer = false }, containerColor = C.Surface,
+        title = { Text("Disappearing messages") },
+        text = {
+            Column {
+                listOf(0L to "Off", 86400L to "24 hours", 7 * 86400L to "7 days").forEach { (sec, label) ->
+                    Row(Modifier.fillMaxWidth().clickable { app.repo.setDisappearing(c.username, sec); pickTimer = false; onClose() }.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, color = C.Text, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                        if ((c.ephemeral == sec) || (sec == 0L && c.ephemeral <= 0)) Icon(Icons.Default.Done, null, tint = C.Accent)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { pickTimer = false }) { Text("Cancel", color = C.Blue) } },
+    )
+    if (confirmBlock) AlertDialog(
+        onDismissRequest = { confirmBlock = false }, containerColor = C.Surface,
+        title = { Text("Block ${c.name}?") },
+        confirmButton = { TextButton(onClick = { confirmBlock = false; scope.launch { runCatching { app.repo.block(c.username, true) } }; onClose() }) { Text("Block", color = C.Danger) } },
+        dismissButton = { TextButton(onClick = { confirmBlock = false }) { Text("Cancel", color = C.Blue) } },
     )
 }

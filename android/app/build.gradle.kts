@@ -12,8 +12,8 @@ android {
         applicationId = "com.shamar.safechat"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.4.0"
+        versionCode = 8
+        versionName = "0.5.0"
     }
 
     buildTypes {
@@ -50,6 +50,7 @@ dependencies {
     implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("androidx.biometric:biometric:1.1.0")
     // WebRTC (voice + video calls). Prebuilt Google WebRTC published on Maven Central.
     implementation("io.getstream:stream-webrtc-android:1.3.+")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")

@@ -27,6 +27,9 @@ import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.ScreenLockPortrait
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.QrCode
@@ -98,6 +101,9 @@ fun SettingsTab() {
     var showDelete by remember { mutableStateOf(false) }
     var showQr by remember { mutableStateOf(false) }
     var confirmLogout by remember { mutableStateOf(false) }
+    var appLock by remember { mutableStateOf(app.prefs.appLock) }
+    var secure by remember { mutableStateOf(app.prefs.secureScreen) }
+    var relay by remember { mutableStateOf(app.prefs.relayCalls) }
     val link = remember(ver) { app.repo.inviteLink() }
 
     fun save(fields: JSONObject, ok: String? = null) = scope.launch {
@@ -146,8 +152,23 @@ fun SettingsTab() {
                 IosRow("Private account", Icons.Default.Lock, Color(0xFF30B0C7), chevron = false, trailing = {
                     Switch(p.optBoolean("private"), { save(JSONObject().put("private", it), if (it) "Your account is now private" else "Your account is now public") }, colors = sw)
                 })
-                IosRow("Show last seen", Icons.Default.Schedule, Color(0xFFFF9F0A), chevron = false, last = true, trailing = {
+                IosRow("Show last seen", Icons.Default.Schedule, Color(0xFFFF9F0A), chevron = false, trailing = {
                     Switch(!p.optBoolean("hideLastSeen"), { save(JSONObject().put("hideLastSeen", !it)) }, colors = sw)
+                })
+                IosRow("App lock", Icons.Default.Fingerprint, Color(0xFF5856D6), chevron = false, trailing = {
+                    Switch(appLock, { on ->
+                        val ok = androidx.biometric.BiometricManager.from(ctx).canAuthenticate(
+                            androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK or androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+                        ) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
+                        if (on && !ok) scope.launch { snack.showSnackbar("Set a screen lock on your phone first") }
+                        else { app.prefs.appLock = on; appLock = on }
+                    }, colors = sw)
+                })
+                IosRow("Block screenshots", Icons.Default.ScreenLockPortrait, Color(0xFFFF453A), chevron = false, trailing = {
+                    Switch(secure, { app.prefs.secureScreen = it; secure = it; app.secure.value = it }, colors = sw)
+                })
+                IosRow("Relay calls", Icons.Default.Shield, Color(0xFF30D158), chevron = false, last = true, trailing = {
+                    Switch(relay, { app.prefs.relayCalls = it; relay = it }, colors = sw)
                 })
             }
 

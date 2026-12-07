@@ -1,6 +1,13 @@
 package com.shamar.safechat.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -102,17 +109,25 @@ private fun ChatsTab(chats: List<Db.Chat>, onOpen: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableIntStateOf(0) }
     var newChat by remember { mutableStateOf(false) }
+    var showArchived by remember { mutableStateOf(false) }
+    var actionsFor by remember { mutableStateOf<Db.Chat?>(null) }
+    val archivedCount = chats.count { it.archived }
     var statusPhoto by remember { mutableStateOf<android.net.Uri?>(null) }
     val pick = rememberPhotoPicker { uri -> statusPhoto = uri }
     val shown = chats.filter {
-        (query.isBlank() || it.name.contains(query, true) || it.last.contains(query, true)) && (filter == 0 || it.unread > 0)
+        it.archived == showArchived &&
+            (query.isBlank() || it.name.contains(query, true) || it.last.contains(query, true)) && (filter == 0 || it.unread > 0)
     }
 
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             LargeTitle(
-                if (status.online) "Chats" else "Connecting…",
-                left = { IconButton(onClick = { newChat = true }) { Icon(Icons.Default.QrCodeScanner, "Scan QR or add contact", tint = C.Blue) } },
+                when { showArchived -> "Archived"; status.online -> "Chats"; else -> "Connecting…" },
+                left = {
+                    if (showArchived) IconButton(onClick = { showArchived = false }) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Back", tint = C.Blue, modifier = Modifier.size(32.dp))
+                    } else IconButton(onClick = { newChat = true }) { Icon(Icons.Default.QrCodeScanner, "Scan QR or add contact", tint = C.Blue) }
+                },
                 right = {
                     IconButton(onClick = pick) { Icon(Icons.Default.CameraAlt, "Post a photo status", tint = C.Blue) }
                     IconButton(onClick = { newChat = true }) {
@@ -139,20 +154,32 @@ private fun ChatsTab(chats: List<Db.Chat>, onOpen: (String) -> Unit) {
                 Text(if (chats.isEmpty()) "No chats yet. Tap + to start one." else "Nothing here", color = C.Sub, fontSize = 15.sp)
             }
         }
-        items(shown, key = { it.peer }) { c -> ChatRow(c) { onOpen(c.peer) } }
+        if (!showArchived && archivedCount > 0) item {
+            Row(
+                Modifier.fillMaxWidth().clickable { showArchived = true }.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Archive, null, tint = C.Sub, modifier = Modifier.padding(horizontal = 14.dp).size(22.dp))
+                Text("Archived", color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                Text("$archivedCount", color = C.Sub, fontSize = 15.sp)
+            }
+        }
+        items(shown, key = { it.peer }) { c -> ChatRow(c, onLong = { actionsFor = c }) { onOpen(c.peer) } }
     }
+    actionsFor?.let { ChatActions(it) { actionsFor = null } }
 
     if (newChat) NewChatDialog(onDismiss = { newChat = false }, onOpen = { newChat = false; onOpen(it) })
     statusPhoto?.let { PhotoStatusComposer(it) { statusPhoto = null } }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun ChatRow(c: Db.Chat, onClick: () -> Unit) {
+private fun ChatRow(c: Db.Chat, onLong: () -> Unit, onClick: () -> Unit) {
     val app = App.get()
     val typing by app.repo.typing.collectAsState()
     val presence by app.repo.presence.collectAsState()
     val isTyping = (typing[c.peer] ?: 0L) > System.currentTimeMillis()
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 16.dp).height(76.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLong).padding(start = 16.dp).height(76.dp), verticalAlignment = Alignment.CenterVertically) {
         Box {
             Avatar(c.name, 52.dp, c.avatar)
             if (presence[c.peer]?.online == true) Box(
@@ -172,6 +199,8 @@ private fun ChatRow(c: Db.Chat, onClick: () -> Unit) {
                         if (c.lastOut) { Ticks(c.lastStatus); Spacer(Modifier.width(3.dp)) }
                         Text(c.last, color = C.Sub, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     }
+                    if (c.muted) Icon(Icons.AutoMirrored.Filled.VolumeOff, "Muted", tint = C.Sub, modifier = Modifier.padding(start = 4.dp).size(16.dp))
+                    if (c.pinned) Icon(Icons.Default.PushPin, "Pinned", tint = C.Sub, modifier = Modifier.padding(start = 4.dp).size(16.dp))
                     if (c.unread > 0) Box(
                         Modifier.heightIn(min = 20.dp).clip(CircleShape).background(C.Accent).padding(horizontal = 6.dp),
                         contentAlignment = Alignment.Center,
@@ -278,3 +307,53 @@ fun ContactPicker(title: String, multi: Boolean, confirm: String, onDismiss: () 
     )
 }
 
+
+/** long-press on a chat: pin, mute, archive, block, delete (WhatsApp style) */
+@Composable
+private fun ChatActions(c: Db.Chat, onClose: () -> Unit) {
+    val app = App.get()
+    val scope = rememberCoroutineScope()
+    val contact = remember(c.peer) { app.db.getContact(c.peer) }
+    var confirm by remember { mutableStateOf<String?>(null) } // "block" | "delete"
+    val ctx = LocalContext.current
+    androidx.compose.ui.window.Dialog(onDismissRequest = onClose) {
+        Column(Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(18.dp)).background(C.Surface)) {
+            Text(c.name, color = C.Sub, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(14.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            HorizontalDivider(thickness = 0.5.dp, color = C.Sep)
+            SheetItem(if (c.pinned) "Unpin" else "Pin", Icons.Default.PushPin) {
+                if (!app.repo.setPinned(c.peer, !c.pinned)) android.widget.Toast.makeText(ctx, "You can only pin up to 3 chats", android.widget.Toast.LENGTH_SHORT).show()
+                onClose()
+            }
+            SheetItem(if (c.muted) "Unmute" else "Mute", Icons.AutoMirrored.Filled.VolumeOff) { app.repo.setMuted(c.peer, !c.muted); onClose() }
+            SheetItem(if (c.archived) "Unarchive" else "Archive", Icons.Default.Archive) { app.repo.setArchived(c.peer, !c.archived); onClose() }
+            SheetItem(if (contact?.blocked == true) "Unblock" else "Block", Icons.Default.Block, danger = contact?.blocked != true) {
+                if (contact?.blocked == true) { scope.launch { runCatching { app.repo.block(c.peer, false) } }; onClose() } else confirm = "block"
+            }
+            SheetItem("Delete chat", Icons.Default.Delete, danger = true, last = true) { confirm = "delete" }
+        }
+    }
+    confirm?.let { what ->
+        AlertDialog(
+            onDismissRequest = { confirm = null }, containerColor = C.Surface,
+            title = { Text(if (what == "block") "Block ${c.name}?" else "Delete this chat?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (what == "block") scope.launch { runCatching { app.repo.block(c.peer, true) } } else app.repo.deleteChat(c.peer)
+                    confirm = null; onClose()
+                }) { Text(if (what == "block") "Block" else "Delete", color = C.Danger) }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel", color = C.Blue) } },
+        )
+    }
+}
+
+@Composable
+fun SheetItem(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, danger: Boolean = false, last: Boolean = false, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = if (danger) C.Danger else C.Text, fontSize = 17.sp, modifier = Modifier.weight(1f))
+            Icon(icon, null, tint = if (danger) C.Danger else C.Text, modifier = Modifier.size(20.dp))
+        }
+        if (!last) HorizontalDivider(thickness = 0.5.dp, color = C.Sep)
+    }
+}

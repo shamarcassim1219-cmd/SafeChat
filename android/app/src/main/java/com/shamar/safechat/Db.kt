@@ -12,18 +12,23 @@ import android.database.sqlite.SQLiteOpenHelper
  * Incoming status: 10 unread, 11 read.  kind: text | image | sys | deleted
  * reply = JSON {id, from, text} of the quoted message; reactions = JSON {username: emoji}
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "safechat.db", null, 4) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "safechat.db", null, 5) {
 
     data class Contact(
         val username: String, val name: String, val encKey: String, val signKey: String, val verified: Boolean,
         val about: String = "", val avatarV: Long = 0, val avatar: String? = null,
+        val blocked: Boolean = false, val muted: Boolean = false, val archived: Boolean = false,
+        val pinned: Boolean = false, val ephemeral: Long = 0, // disappearing timer in seconds
     )
     data class Msg(
         val id: String, val peer: String, val out: Boolean, val kind: String, val body: String,
         val media: String?, val meta: String?, val ts: Long, val status: Int,
         val reply: String? = null, val reactions: String? = null, val fwd: Boolean = false,
     )
-    data class Chat(val peer: String, val name: String, val avatar: String?, val last: String, val lastOut: Boolean, val lastStatus: Int, val ts: Long, val unread: Int)
+    data class Chat(
+        val peer: String, val name: String, val avatar: String?, val last: String, val lastOut: Boolean, val lastStatus: Int, val ts: Long, val unread: Int,
+        val pinned: Boolean = false, val muted: Boolean = false, val archived: Boolean = false,
+    )
     data class Status(
         val id: String, val owner: String, val kind: String, val body: String, val bg: Long,
         val media: String?, val meta: String?, val ts: Long, val viewed: Boolean,
@@ -33,7 +38,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "safechat.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE contacts(username TEXT PRIMARY KEY, name TEXT, enc TEXT, sign TEXT, verified INTEGER DEFAULT 0, " +
-                "about TEXT DEFAULT '', avatarV INTEGER DEFAULT 0, avatar TEXT, blocked INTEGER DEFAULT 0, muted INTEGER DEFAULT 0, archived INTEGER DEFAULT 0)"
+                "about TEXT DEFAULT '', avatarV INTEGER DEFAULT 0, avatar TEXT, blocked INTEGER DEFAULT 0, muted INTEGER DEFAULT 0, archived INTEGER DEFAULT 0, " +
+                "pinned INTEGER DEFAULT 0, ephemeral INTEGER DEFAULT 0)"
         )
         db.execSQL(
             "CREATE TABLE messages(id TEXT PRIMARY KEY, peer TEXT, out INTEGER, kind TEXT, body TEXT, media TEXT, meta TEXT, " +
@@ -49,7 +55,13 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "safechat.db", null, 4) {
     }
 
     override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
-        if (o == 3) { createViews(db); return } // keep chats, only add the "seen by" table
+        // keep chats when upgrading from 3 or 4
+        if (o == 3) createViews(db)
+        if (o == 3 || o == 4) {
+            db.execSQL("ALTER TABLE contacts ADD COLUMN pinned INTEGER DEFAULT 0")
+            db.execSQL("ALTER TABLE contacts ADD COLUMN ephemeral INTEGER DEFAULT 0")
+            return
+        }
         // pre-release: start fresh
         for (t in listOf("contacts", "messages", "statuses", "calls", "status_views")) db.execSQL("DROP TABLE IF EXISTS $t")
         onCreate(db)
@@ -73,18 +85,49 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "safechat.db", null, 4) {
     }
 
     fun getContact(u: String): Contact? =
-        readableDatabase.rawQuery("SELECT username,name,enc,sign,verified,about,avatarV,avatar FROM contacts WHERE username=?", arrayOf(u)).use {
+        readableDatabase.rawQuery("SELECT $CCOLS FROM contacts WHERE username=?", arrayOf(u)).use {
             if (it.moveToFirst()) contactRow(it) else null
         }
 
     fun contacts(): List<Contact> =
-        readableDatabase.rawQuery("SELECT username,name,enc,sign,verified,about,avatarV,avatar FROM contacts WHERE blocked=0 ORDER BY name COLLATE NOCASE", null)
+        readableDatabase.rawQuery("SELECT $CCOLS FROM contacts WHERE blocked=0 ORDER BY name COLLATE NOCASE", null)
             .use { c -> buildList { while (c.moveToNext()) add(contactRow(c)) } }
 
     private fun contactRow(it: Cursor) = Contact(
         it.getString(0), it.getString(1), it.getString(2), it.getString(3), it.getInt(4) == 1,
         it.getString(5) ?: "", it.getLong(6), it.getString(7),
+        it.getInt(8) == 1, it.getInt(9) == 1, it.getInt(10) == 1, it.getInt(11) == 1, it.getLong(12),
     )
+
+    /** column = blocked | muted | archived | pinned | ephemeral */
+    fun setFlag(u: String, column: String, value: Long) {
+        require(column in setOf("blocked", "muted", "archived", "pinned", "ephemeral"))
+        writableDatabase.execSQL("UPDATE contacts SET $column=? WHERE username=?", arrayOf<Any>(value, u))
+    }
+
+    fun clearChat(peer: String) {
+        messages(peer).forEach { m -> m.media?.let { java.io.File(it).delete() } }
+        writableDatabase.execSQL("DELETE FROM messages WHERE peer=?", arrayOf(peer))
+    }
+
+    fun setExpires(id: String, at: Long) =
+        writableDatabase.execSQL("UPDATE messages SET expires=? WHERE id=?", arrayOf<Any>(at, id))
+
+    /** remove disappearing messages whose time is up; returns true if anything went */
+    @Synchronized fun purgeExpired(): Boolean {
+        val now = System.currentTimeMillis()
+        val gone = readableDatabase.rawQuery("SELECT media FROM messages WHERE expires>0 AND expires<?", arrayOf(now.toString())).use { c ->
+            var n = 0; while (c.moveToNext()) { c.getString(0)?.let { java.io.File(it).delete() }; n++ }; n
+        }
+        if (gone > 0) writableDatabase.execSQL("DELETE FROM messages WHERE expires>0 AND expires<?", arrayOf<Any>(now))
+        return gone > 0
+    }
+
+    /** text search across all chats (newest first) */
+    fun search(q: String): List<Msg> =
+        readableDatabase.rawQuery("SELECT $COLS FROM messages WHERE kind='text' AND body LIKE ? ORDER BY ts DESC LIMIT 100", arrayOf("%$q%")).use { c ->
+            buildList { while (c.moveToNext()) add(row(c)) }
+        }
 
     fun setVerified(u: String, v: Boolean) =
         writableDatabase.execSQL("UPDATE contacts SET verified=? WHERE username=?", arrayOf<Any>(if (v) 1 else 0, u))
@@ -141,20 +184,23 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "safechat.db", null, 4) {
     fun chats(): List<Chat> {
         val sql = """
             SELECT m.peer, COALESCE(c.name, m.peer), c.avatar, m.kind, m.body, m.out, m.status, m.ts,
-              (SELECT COUNT(*) FROM messages u WHERE u.peer=m.peer AND u.out=0 AND u.status=10)
+              (SELECT COUNT(*) FROM messages u WHERE u.peer=m.peer AND u.out=0 AND u.status=10),
+              COALESCE(c.pinned,0), COALESCE(c.muted,0), COALESCE(c.archived,0)
             FROM messages m LEFT JOIN contacts c ON c.username=m.peer
             WHERE m.rowid = (SELECT x.rowid FROM messages x WHERE x.peer=m.peer ORDER BY x.ts DESC, x.rowid DESC LIMIT 1)
-            ORDER BY m.ts DESC
+            ORDER BY COALESCE(c.pinned,0) DESC, m.ts DESC
         """.trimIndent()
         return readableDatabase.rawQuery(sql, null).use { c ->
             buildList {
                 while (c.moveToNext()) {
                     val last = when (c.getString(3)) {
                         "image" -> "📷 Photo"
+                        "voice" -> "🎤 Voice message"
                         "deleted" -> "This message was deleted"
                         else -> c.getString(4)
                     }
-                    add(Chat(c.getString(0), c.getString(1), c.getString(2), last, c.getInt(5) == 1, c.getInt(6), c.getLong(7), c.getInt(8)))
+                    add(Chat(c.getString(0), c.getString(1), c.getString(2), last, c.getInt(5) == 1, c.getInt(6), c.getLong(7), c.getInt(8),
+                        c.getInt(9) == 1, c.getInt(10) == 1, c.getInt(11) == 1))
                 }
             }
         }
@@ -246,5 +292,6 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "safechat.db", null, 4) {
 
     companion object {
         private const val COLS = "id,peer,out,kind,body,media,meta,ts,status,reply,reactions,fwd"
+        private const val CCOLS = "username,name,enc,sign,verified,about,avatarV,avatar,blocked,muted,archived,pinned,ephemeral"
     }
 }

@@ -14,6 +14,9 @@ class App : Application() {
     lateinit var repo: Repo
     lateinit var relay: Relay
 
+    /** screenshot blocking on/off (MainActivity watches this) */
+    val secure by lazy { kotlinx.coroutines.flow.MutableStateFlow(prefs.secureScreen) }
+
     /** username of the chat that is open on screen (no notification for it) */
     @Volatile var openChat: String? = null
 
@@ -65,6 +68,18 @@ class Prefs(ctx: Context) {
         set(v) = sp.edit().putString("lastServer", v).apply()
 
     val registered get() = token != null && username != null
+
+    // privacy switches (this phone only)
+    var appLock: Boolean
+        get() = sp.getBoolean("appLock", false)
+        set(v) = sp.edit().putBoolean("appLock", v).apply()
+    var secureScreen: Boolean
+        get() = sp.getBoolean("secureScreen", false)
+        set(v) = sp.edit().putBoolean("secureScreen", v).apply()
+    /** send all call audio/video through the TURN relay (hides your IP, helps on blocked networks) */
+    var relayCalls: Boolean
+        get() = sp.getBoolean("relayCalls", false)
+        set(v) = sp.edit().putBoolean("relayCalls", v).apply()
 
     fun clear() = sp.edit().clear().apply()
 }

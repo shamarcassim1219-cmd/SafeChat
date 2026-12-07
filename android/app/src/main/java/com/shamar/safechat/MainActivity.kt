@@ -5,7 +5,14 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
+import android.view.WindowManager
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.launch
+import com.shamar.safechat.ui.LockScreen
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -29,19 +36,51 @@ sealed interface Screen {
     data class Chat(val peer: String) : Screen
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val openPeer = mutableStateOf<String?>(null)
     private val invite = mutableStateOf<String?>(null)
+    private val locked = mutableStateOf(false)
+    private var leftAt = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handle(intent)
-        setContent {
-            SafeTheme {
-                Root(openPeer.value, invite.value) { openPeer.value = null; invite.value = null }
+        val app = App.get()
+        locked.value = app.prefs.appLock && app.prefs.registered
+        lifecycleScope.launch {
+            app.secure.collect { on ->
+                if (on) window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
         }
+        setContent {
+            SafeTheme {
+                if (locked.value) LockScreen(onUnlock = { unlock() })
+                else Root(openPeer.value, invite.value) { openPeer.value = null; invite.value = null }
+            }
+        }
+        if (locked.value) unlock()
+    }
+
+    override fun onStop() { super.onStop(); leftAt = System.currentTimeMillis() }
+
+    override fun onStart() {
+        super.onStart()
+        val app = App.get()
+        // lock again after 30 s in the background
+        if (app.prefs.appLock && app.prefs.registered && leftAt > 0 && System.currentTimeMillis() - leftAt > 30_000) {
+            locked.value = true; unlock()
+        }
+    }
+
+    private fun unlock() {
+        val auth = BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        if (BiometricManager.from(this).canAuthenticate(auth) != BiometricManager.BIOMETRIC_SUCCESS) { locked.value = false; return }
+        val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) { locked.value = false }
+        })
+        prompt.authenticate(BiometricPrompt.PromptInfo.Builder().setTitle("Unlock SafeChat").setAllowedAuthenticators(auth).build())
     }
 
     override fun onNewIntent(intent: Intent) {

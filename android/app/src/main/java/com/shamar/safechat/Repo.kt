@@ -196,6 +196,10 @@ class Repo(private val app: App) {
         for (p in peers) when (m.kind) {
             "text" -> sendText(p, m.body, fwd = true)
             "image" -> m.media?.let { sendImageBytes(p, File(it).readBytes(), true) }
+            "voice" -> m.media?.let { src ->
+                val tmp = File(app.cacheDir, "fwd_${UUID.randomUUID()}.m4a"); File(src).copyTo(tmp)
+                sendVoice(p, tmp, m.body.toLongOrNull() ?: 0)
+            }
         }
     }
 
@@ -248,8 +252,50 @@ class Repo(private val app: App) {
         app.db.setStatus(m.id, 0); bump()
         when (m.kind) {
             "text" -> dispatch(m.id, m.peer, textPayload(m.body, m.reply?.let { JSONObject(it) }, m.fwd))
-            "image" -> m.media?.let { uploadAndSend(m.id, m.peer, File(it)) }
+            "image", "voice" -> m.media?.let { uploadAndSend(m.id, m.peer, File(it)) }
         }
+    }
+
+    // ---------------- voice notes ----------------
+
+    fun sendVoice(peer: String, file: File, durMs: Long) = scope.launch {
+        val id = UUID.randomUUID().toString()
+        val dest = File(app.filesDir, "media/$id.m4a").apply { parentFile?.mkdirs() }
+        file.copyTo(dest, overwrite = true); file.delete()
+        app.db.insertMsg(Db.Msg(id, peer, true, "voice", durMs.toString(), dest.path, null, System.currentTimeMillis(), 0)); bump()
+        uploadAndSend(id, peer, dest)
+    }
+
+    // ---------------- chat settings: block / mute / archive / pin / disappearing ----------------
+
+    suspend fun block(u: String, on: Boolean) {
+        app.api.block(u, on)
+        app.db.setFlag(u, "blocked", if (on) 1 else 0); bump()
+    }
+
+    fun setMuted(u: String, on: Boolean) { app.db.setFlag(u, "muted", if (on) 1 else 0); bump() }
+    fun setArchived(u: String, on: Boolean) { app.db.setFlag(u, "archived", if (on) 1 else 0); bump() }
+
+    /** max 3 pinned chats, like WhatsApp; returns false when full */
+    fun setPinned(u: String, on: Boolean): Boolean {
+        if (on && app.db.chats().count { it.pinned } >= 3) return false
+        app.db.setFlag(u, "pinned", if (on) 1 else 0); bump(); return true
+    }
+
+    fun deleteChat(u: String) { app.db.clearChat(u); bump() }
+
+    fun setDisappearing(peer: String, seconds: Long) = scope.launch {
+        if (contact(peer) == null) return@launch
+        app.db.setFlag(peer, "ephemeral", seconds)
+        sysMsg(peer, timerText("You", seconds)); bump()
+        sendRaw(peer, JSONObject().put("kind", "timer").put("sec", seconds))
+    }
+
+    private fun timerText(who: String, sec: Long) = if (sec <= 0) "$who turned off disappearing messages"
+        else "$who turned on disappearing messages (${if (sec >= 7 * 86400) "7 days" else "24 hours"})"
+
+    init {
+        scope.launch { while (true) { if (app.db.purgeExpired()) bump(); delay(30_000) } }
     }
 
     private suspend fun uploadMedia(f: File): JSONObject {
@@ -260,8 +306,12 @@ class Repo(private val app: App) {
 
     private suspend fun uploadAndSend(id: String, peer: String, f: File) {
         try {
-            val fwd = app.db.getMsg(id)?.fwd == true
-            dispatch(id, peer, JSONObject().put("kind", "image").put("media", uploadMedia(f)).apply { if (fwd) put("fwd", true) })
+            val m = app.db.getMsg(id)
+            val kind = m?.kind ?: "image"
+            dispatch(id, peer, JSONObject().put("kind", kind).put("media", uploadMedia(f)).apply {
+                if (m?.fwd == true) put("fwd", true)
+                if (kind == "voice") put("dur", m?.body?.toLongOrNull() ?: 0)
+            })
         } catch (e: Exception) { app.db.setStatus(id, -1); bump() }
     }
 
@@ -274,6 +324,8 @@ class Repo(private val app: App) {
 
     private suspend fun dispatch(id: String, peer: String, payload: JSONObject) {
         try {
+            val eph = app.db.getContact(peer)?.ephemeral ?: 0
+            if (eph > 0) { payload.put("exp", eph); app.db.setExpires(id, System.currentTimeMillis() + eph * 1000) }
             val wire = seal(id, peer, payload) ?: throw IllegalStateException("unknown user")
             app.db.setWire(id, wire)
             app.relay.send(JSONObject().put("t", "msg").put("id", id).put("to", peer).put("c", wire))
@@ -406,6 +458,16 @@ class Repo(private val app: App) {
                     val st = app.db.getStatus(j.optString("id"))
                     if (st != null && st.owner == me) app.db.addStatusView(st.id, from, ts)
                 }
+                "timer" -> {
+                    val sec = j.optLong("sec")
+                    app.db.setFlag(from, "ephemeral", sec)
+                    sysMsg(from, timerText(c.name, sec))
+                }
+                "voice" -> {
+                    app.db.insertMsg(Db.Msg(id, from, false, "voice", j.optLong("dur").toString(), null, j.getJSONObject("media").toString(), ts, 10, fwd = j.optBoolean("fwd")))
+                    fetchMedia(id)
+                    notify(from, c.name, "🎤 Voice message")
+                }
                 "missedcall" -> app.db.insertCall(Db.Call(id, from, false, j.optBoolean("video"), ts, 0, "missed"))
                 "image" -> {
                     app.db.insertMsg(Db.Msg(id, from, false, "image", "", null, j.getJSONObject("media").toString(), ts, 10, fwd = j.optBoolean("fwd")))
@@ -420,6 +482,7 @@ class Repo(private val app: App) {
                     if (st.has("media")) fetchStatusMedia(st.getString("id"))
                 }
             }
+            if (j.has("exp") && j.optString("kind") in setOf("text", "image", "voice")) app.db.setExpires(id, ts + j.optLong("exp") * 1000)
             ack(id); bump()
         } catch (e: GeneralSecurityException) {
             ack(id) // not decryptable for us (old key) -> drop
@@ -429,7 +492,7 @@ class Repo(private val app: App) {
     }
 
     private fun notify(from: String, name: String, text: String) {
-        if (app.openChat != from) app.notifier.message(from, name, text)
+        if (app.openChat != from && app.db.getContact(from)?.muted != true) app.notifier.message(from, name, text)
     }
 
     private suspend fun downloadDecrypt(meta: JSONObject, dest: File): File {
@@ -445,7 +508,8 @@ class Repo(private val app: App) {
             try {
                 val m = app.db.getMsg(id) ?: return@launch
                 if (m.media != null || m.meta == null) return@launch
-                val f = downloadDecrypt(JSONObject(m.meta), File(app.filesDir, "media/$id.jpg"))
+                val ext = if (m.kind == "voice") "m4a" else "jpg"
+                val f = downloadDecrypt(JSONObject(m.meta), File(app.filesDir, "media/$id.$ext"))
                 app.db.setMedia(id, f.path); bump()
             } catch (_: Exception) {
             } finally { downloading.remove(id) }

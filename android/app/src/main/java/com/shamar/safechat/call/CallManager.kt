@@ -277,6 +277,7 @@ object CallManager {
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
             iceCandidatePoolSize = 2
+            if (app.prefs.relayCalls) iceTransportsType = PeerConnection.IceTransportsType.RELAY
         }
         remoteSet = false
         synchronized(pendingIce) { pendingIce.clear() }
