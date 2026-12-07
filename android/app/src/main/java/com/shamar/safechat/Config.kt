@@ -7,9 +7,7 @@ package com.shamar.safechat
  */
 object Config {
     val SERVERS = listOf(
-        "https://chat.example.com",
-        "https://sg.example.com",
-        "https://in.example.com",
+        "https://chat.handloom.online",
     )
 
     /** "Web application" OAuth client ID from Google Cloud Console (same value as GOOGLE_CLIENT_ID on the server).

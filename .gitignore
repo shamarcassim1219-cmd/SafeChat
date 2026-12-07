@@ -11,3 +11,4 @@ android/local.properties
 .idea/
 *.iml
 .DS_Store
+deploy/termux-start.sh

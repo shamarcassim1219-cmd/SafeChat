@@ -8,7 +8,7 @@ ExecStart=/usr/bin/node server.js
 Environment=PORT=8080
 Environment=DATA_DIR=/opt/safechat/data
 Environment=GOOGLE_CLIENT_ID=
-Environment=RESEND_API_KEY=
+Environment=BREVO_API_KEY=
 Environment="MAIL_FROM=SafeChat <no-reply@yourdomain.com>"
 Environment=TURN_SECRET=
 Environment=TURN_URLS=

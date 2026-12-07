@@ -11,7 +11,8 @@ const path = require('path');
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const DATA = process.env.DATA_DIR || path.join(__dirname, 'data');
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';      // Web client ID from Google Cloud
-const RESEND_API_KEY = process.env.RESEND_API_KEY || '';          // for password-reset emails
+const BREVO_API_KEY = process.env.BREVO_API_KEY || '';            // email codes via Brevo (free: 300/day)
+const RESEND_API_KEY = process.env.RESEND_API_KEY || '';          // or via Resend (free: 100/day)
 const MAIL_FROM = process.env.MAIL_FROM || 'SafeChat <no-reply@example.com>';
 // TURN (coturn with use-auth-secret): relays call audio/video when a direct path is blocked
 const TURN_SECRET = process.env.TURN_SECRET || '';
@@ -170,6 +171,16 @@ async function verifyGoogle(idToken) {
 const resetCodes = new Map(); // email -> {hash, exp, tries}
 const signupCodes = new Map(); // email -> {hash, exp, tries}
 async function sendMail(to, subject, text) {
+  if (BREVO_API_KEY) {
+    const m = MAIL_FROM.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
+    const sender = m ? { name: m[1] || 'SafeChat', email: m[2] } : { name: 'SafeChat', email: MAIL_FROM.trim() };
+    const r = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST', headers: { 'api-key': BREVO_API_KEY, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ sender, to: [{ email: to }], subject, textContent: text }),
+    });
+    if (!r.ok) console.error('mail failed', r.status, await r.text());
+    return;
+  }
   if (!RESEND_API_KEY) { console.log(`[mail to ${to}] ${subject}: ${text}`); return; }
   const r = await fetch('https://api.resend.com/emails', {
     method: 'POST', headers: { authorization: 'Bearer ' + RESEND_API_KEY, 'content-type': 'application/json' },

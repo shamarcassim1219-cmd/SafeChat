@@ -60,7 +60,7 @@ Block venna amaru networks valata: venama IP ekak thiyena VPS ekaka coturn eka *
 2. Server eke environment variables (`deploy/safechat.service` eke `Environment=` lines):
    - `GOOGLE_CLIENT_ID` = Google Cloud → APIs & Services → Credentials → OAuth client ID (Web application)
    - Android eka sandaha ema project eke **Android** OAuth client ekakuth hadanna (package `com.shamar.safechat` + oyaage signing key eke SHA-1)
-   - `RESEND_API_KEY` + `MAIL_FROM` = reset code email yavanna (resend.com free plan). Nathnam code eka server log eke penvanava.
+   - `BREVO_API_KEY` + `MAIL_FROM` = sign up / reset code emails yavanna (brevo.com free: dawasakata 300). Brevo → Senders, Domains → oyaage domain eka verify karanna (DNS records), SMTP & API → API key. `RESEND_API_KEY` ekath vada (free: dawasakata 100). Key ekak nathnam code eka server log eke penvanava.
 
 ## Ilagga stages
 
